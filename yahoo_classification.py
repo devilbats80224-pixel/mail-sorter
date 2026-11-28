@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS yahoo_reviewed_pending (
     fingerprint TEXT NOT NULL, revision TEXT NOT NULL,
     PRIMARY KEY (account, folder, mail_id)
 );
+CREATE TABLE IF NOT EXISTS yahoo_stable_decisions (
+    account TEXT NOT NULL, folder TEXT NOT NULL, identity INTEGER NOT NULL,
+    headers TEXT NOT NULL, category INTEGER NOT NULL,
+    PRIMARY KEY (account, folder, identity)
+);
 """
 
 RULES = {
@@ -93,7 +98,18 @@ def inventory_headers(db, account, folder, ids):
     return rows
 
 
-def record(db, account, folder, rows):
+def indexed_identities(db, ids):
+    identities = {}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        identities.update(db.execute(
+            f"SELECT ROWID, global_message_id FROM messages WHERE ROWID IN ({placeholders})", chunk,
+        ))
+    return identities
+
+
+def record(db, account, folder, rows, identities=None):
     account = hashlib.sha256(account.encode()).hexdigest()
     previous = {row[0]: row[1:] for row in db.execute(
         """SELECT d.mail_id, d.fingerprint, d.category, p.revision
@@ -103,9 +119,16 @@ def record(db, account, folder, rows):
         (account, folder),
     )}
     categories = Counter(dict.fromkeys(range(1, len(CATEGORIES) + 1), 0))
+    identities = identities or {}
+    occurrences = Counter(identities.values())
+    stable = {identity: (headers, category) for identity, headers, category in db.execute(
+        "SELECT identity,headers,category FROM yahoo_stable_decisions WHERE account=? AND folder=?",
+        (account, folder),
+    )}
     updates = []
     pending_updates = []
-    received_new = revised = resolved = 0
+    stable_updates = []
+    received_new = revised = resolved = reused_identity = 0
     flagged = retained = unread = 0
     dates = []
     for mail_id, remote_id, received, read, star, urgent, sender, subject in rows:
@@ -115,10 +138,18 @@ def record(db, account, folder, rows):
         if received and received > 0:
             dates.append(received)
         key = hashlib.sha256(json.dumps([CLASSIFIER_VERSION, remote_id, received, sender, subject]).encode()).hexdigest()
+        identity = identities.get(mail_id)
+        unique = type(identity) is int and identity > 0 and occurrences[identity] == 1
+        headers = hashlib.sha256(json.dumps([CLASSIFIER_VERSION, received, sender, subject]).encode()).hexdigest()
+        alias = stable.get(identity) if unique else None
         seen = previous.get(mail_id)
         is_known = seen is not None and seen[0] == key
         if is_known and (seen[1] != 12 or seen[2] == REVISION):
             category = seen[1]
+        elif not is_known and alias is not None and alias[0] == headers:
+            category = alias[1]
+            reused_identity += 1
+            updates.append((account, folder, mail_id, key, received, category))
         else:
             category = classify(sender, subject)
             if is_known:
@@ -130,6 +161,8 @@ def record(db, account, folder, rows):
                 updates.append((account, folder, mail_id, key, received, category))
             if category == 12:
                 pending_updates.append((account, folder, mail_id, key, REVISION))
+        if unique and category != 12 and alias != (headers, category):
+            stable_updates.append((account, folder, identity, headers, category))
         categories[category] += 1
         flagged += bool(star)
         unread += not read
@@ -145,7 +178,11 @@ def record(db, account, folder, rows):
             ON CONFLICT(account, folder, mail_id) DO UPDATE SET
                 fingerprint=excluded.fingerprint, revision=excluded.revision
         """, pending_updates)
-    return {"new": received_new, "reviewed_pending": revised, "resolved_pending": resolved,
+        db.executemany("""
+            INSERT INTO yahoo_stable_decisions VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(account, folder, identity) DO UPDATE SET headers=excluded.headers, category=excluded.category
+        """, stable_updates)
+    return {"new": received_new, "reused_identity": reused_identity, "reviewed_pending": revised, "resolved_pending": resolved,
             "seen": len(rows), "classified": len(rows) - categories[12],
             "categories": dict(categories), "flagged": flagged, "retain_in_inbox": retained,
             "unread": unread, "pending": categories[12], "eligible_for_move": 0,
@@ -166,10 +203,12 @@ def scan():
             raise InventoryError("Apple Mail Inbox membership is inconsistent")
         with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=2)) as index:
             index.execute("PRAGMA query_only=ON")
+            index.execute("BEGIN")
             headers = inventory_headers(index, account, "INBOX", ids)
+            identities = indexed_identities(index, ids)
         with closing(sqlite3.connect(database)) as state:
             state.executescript(SCHEMA)
-            result = record(state, account, "INBOX", headers)
+            result = record(state, account, "INBOX", headers, identities)
     classify_group.cache_clear()
     return {**result, "elapsed_seconds": round(time.monotonic() - started, 3),
             "server_importance_verified": False}

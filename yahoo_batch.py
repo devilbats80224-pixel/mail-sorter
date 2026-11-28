@@ -17,7 +17,7 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from apple_mail_inventory import CATEGORIES, InventoryError, request, state_directory
-from yahoo_classification import inventory_headers
+from yahoo_classification import indexed_identities, inventory_headers
 from yahoo_reviewed_templates import reviewed_matches
 
 DESTINATION = CATEGORIES[9]
@@ -79,16 +79,7 @@ def snapshot():
         db.execute("BEGIN")
         source_headers = inventory_headers(db, account, "INBOX", source_ids)
         destination_headers = inventory_headers(db, account, DESTINATION, destination_ids)
-        memberships = {}
-        for ids in (source_ids, destination_ids):
-            identity = {}
-            for start in range(0, len(ids), 500):
-                chunk = ids[start:start + 500]
-                placeholders = ",".join("?" for _ in chunk)
-                identity.update(db.execute(
-                    f"SELECT ROWID, global_message_id FROM messages WHERE ROWID IN ({placeholders})", chunk,
-                ))
-            memberships.update(identity)
+        memberships = indexed_identities(db, source_ids + destination_ids)
     return account, source_headers, destination_headers, memberships
 
 

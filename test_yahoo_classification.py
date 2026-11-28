@@ -31,6 +31,18 @@ class YahooClassificationTest(unittest.TestCase):
             self.assertEqual(result["categories"][9], 1)
             classify.assert_called_once_with("a@example.invalid", "unknown")
 
+    def test_local_id_changed_by_sync_reuses_stable_identity_with_same_headers(self):
+        first = [(1, "uid1", 100, False, False, False, "shop@example.invalid", "限時優惠")]
+        second = [(2, "uid2", 100, False, False, False, "shop@example.invalid", "限時優惠")]
+        with sqlite3.connect(":memory:") as state:
+            state.executescript(SCHEMA)
+            record(state, "account", "INBOX", first, {1: 700})
+            with patch("yahoo_classification.classify", side_effect=AssertionError("duplicate classification")):
+                result = record(state, "account", "INBOX", second, {2: 700})
+        self.assertEqual(result["new"], 0)
+        self.assertEqual(result["reused_identity"], 1)
+        self.assertEqual(result["categories"][10], 1)
+
     def test_one_sender_can_be_financial_security_or_marketing(self):
         sender = "bank@example.invalid"
         self.assertEqual(classify(sender, "轉帳成功通知"), 2)
