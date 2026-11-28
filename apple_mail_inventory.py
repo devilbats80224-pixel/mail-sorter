@@ -63,6 +63,8 @@ def request(*arguments):
         if result is not None:
             if "(-1743)" in result.stderr:
                 raise InventoryError("macOS Automation permission for Mail is required")
+            if "(-10004)" in result.stderr:
+                raise InventoryError("The execution context rejected Mail AppleEvents (-10004)")
             if "(-1712)" not in result.stderr:
                 raise InventoryError("Apple Mail rejected the read-only query")
         if attempt < 2:

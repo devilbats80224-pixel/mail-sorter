@@ -250,7 +250,12 @@ def scan():
 
 
 def scan_once(database, source, started):
-    account, count, ids = request("ids", "INBOX")
+    return classify_snapshot(database, source, started, request("ids", "INBOX"))
+
+
+def classify_snapshot(database, source, started, native_inventory):
+    """Reconcile a fresh native inventory before updating the local ledger."""
+    account, count, ids = native_inventory
     if (not isinstance(account, str) or not account or type(count) is not int or count != len(ids)
             or any(type(i) is not int or i < 1 for i in ids) or len(set(ids)) != count):
         raise InventoryError("Apple Mail Inbox membership is inconsistent")

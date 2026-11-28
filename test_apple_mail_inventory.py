@@ -50,6 +50,13 @@ class AppleMailInventoryTest(unittest.TestCase):
                 request("folders")
             self.assertEqual(run.call_count, 1)
 
+    def test_unavailable_apple_event_context_is_not_retried(self):
+        failure = subprocess.CompletedProcess([], 1, "", "A privilege violation occurred. (-10004)")
+        with patch("apple_mail_inventory.subprocess.run", return_value=failure) as run:
+            with self.assertRaisesRegex(InventoryError, "execution context.*-10004"):
+                request("folders")
+            self.assertEqual(run.call_count, 1)
+
     def test_preview_leaves_flagged_and_importance_unverified_mail_ineligible(self):
         result = preview("account", 4, [
             "account", [1, 2, 3, 4], ["獨家優惠", "限時優惠", "重要付款通知及優惠", "旅遊情報"],

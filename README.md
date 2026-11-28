@@ -77,6 +77,12 @@ move, or a local visibility change and does not count as a successful move.
 When the native Inbox identity list and local index disagree, the classifier
 can process their shared identities. Partial observations never evict
 unobserved pending items and do not close the daily slot.
+The native Mail AppleEvent and the local SQLite classification stages can
+be diagnosed separately. On macOS, even an otherwise permissive
+`sandbox-exec` profile may reject the AppleEvent with `-10004`.
+The same failure with and without an external-path restriction is not an
+external dependency result. The classification stage can be tested under
+the external-path restriction with a freshly acquired native inventory.
 
 `python3 -B yahoo_daily.py` is the read-only candidate entry point for a
 Taipei-time 08:00 slot. It records a successful aggregate observation once
