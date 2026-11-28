@@ -57,3 +57,12 @@ measure the export host `export.imap.mail.yahoo.com` against the existing Apple
 Mail and Yahoo web view. To establish a server limit, compare both hosts in
 matching client configurations and record counts, oldest/newest dates and
 existing nonempty categories. The launcher never reads the profile's secrets.
+
+If Thunderbird's automatic setup selects AOL, keep that profile out of the
+comparison. The separate, incoming-only Yahoo export profile can be prepared
+locally with `prepare_thunderbird_export.py` after storage preflight. It uses the
+existing Apple Mail Yahoo address without printing it or reading credentials.
+Launch it with `run-thunderbird-yahoo-export.command` and complete the official
+Yahoo OAuth prompt. Its server is preselected, automatic mark-as-read is
+disabled, and no SMTP identity is configured. Authentication and complete
+historical counts still require live verification.
