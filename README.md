@@ -65,6 +65,11 @@ server protection checks are required separately before any move.
 Reviewed domain-and-subject templates in `yahoo_reviewed_templates.py` have
 their own revision. A new revision reevaluates open decisions and preserves
 decisions already reached with the same message fingerprint.
+For previously unresolved reviewed domains, the classification pass can use
+bounded local Apple Mail excerpts when the subject still leaves the purpose
+unclear. Excerpts are evaluated in memory and are excluded from reports and
+the decision database. Conflicts and indications of an account, payment, or
+order action remain pending; the excerpt cannot authorize any mail move.
 
 `python3 -B yahoo_daily.py` is the read-only candidate entry point for a
 Taipei-time 08:00 slot. It records a successful aggregate observation once

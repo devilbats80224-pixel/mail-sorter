@@ -18,7 +18,7 @@ from email.utils import parseaddr
 from urllib.parse import quote
 
 from apple_mail_inventory import CATEGORIES, InventoryError, request, state_directory
-from yahoo_reviewed_templates import REVISION, reviewed_matches
+from yahoo_reviewed_templates import REVISION, SUMMARY_DOMAINS, classify_excerpt, reviewed_matches
 
 CLASSIFIER_VERSION = 1
 SCHEMA = """
@@ -109,7 +109,7 @@ def indexed_identities(db, ids):
     return identities
 
 
-def record(db, account, folder, rows, identities=None):
+def record(db, account, folder, rows, identities=None, excerpts=None):
     account = hashlib.sha256(account.encode()).hexdigest()
     previous = {row[0]: row[1:] for row in db.execute(
         """SELECT d.mail_id, d.fingerprint, d.category, p.revision
@@ -128,7 +128,7 @@ def record(db, account, folder, rows, identities=None):
     updates = []
     pending_updates = []
     stable_updates = []
-    received_new = revised = resolved = reused_identity = 0
+    received_new = revised = resolved = reused_identity = resolved_by_excerpt = 0
     flagged = retained = unread = 0
     dates = []
     for mail_id, remote_id, received, read, star, urgent, sender, subject in rows:
@@ -152,6 +152,9 @@ def record(db, account, folder, rows, identities=None):
             updates.append((account, folder, mail_id, key, received, category))
         else:
             category = classify(sender, subject)
+            if category == 12 and excerpts and mail_id in excerpts:
+                category = classify_excerpt(sender, subject, excerpts[mail_id])
+                resolved_by_excerpt += category != 12
             if is_known:
                 revised += 1
                 resolved += category != 12
@@ -183,6 +186,7 @@ def record(db, account, folder, rows, identities=None):
             ON CONFLICT(account, folder, identity) DO UPDATE SET headers=excluded.headers, category=excluded.category
         """, stable_updates)
     return {"new": received_new, "reused_identity": reused_identity, "reviewed_pending": revised, "resolved_pending": resolved,
+            "resolved_by_excerpt": resolved_by_excerpt,
             "seen": len(rows), "classified": len(rows) - categories[12],
             "categories": dict(categories), "flagged": flagged, "retain_in_inbox": retained,
             "unread": unread, "pending": categories[12], "eligible_for_move": 0,
@@ -197,20 +201,48 @@ def scan():
     os.umask(0o077)
     with (runtime / "apple-mail.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        account, count, ids = request("ids", "INBOX")
-        if (not isinstance(account, str) or not account or type(count) is not int or count != len(ids)
-                or any(type(i) is not int or i < 1 for i in ids) or len(set(ids)) != count):
-            raise InventoryError("Apple Mail Inbox membership is inconsistent")
-        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=2)) as index:
-            index.execute("PRAGMA query_only=ON")
-            index.execute("BEGIN")
-            headers = inventory_headers(index, account, "INBOX", ids)
-            identities = indexed_identities(index, ids)
+        for attempt in range(4):
+            try:
+                return scan_once(database, source, started)
+            except InventoryError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.5)
+
+
+def scan_once(database, source, started):
+    account, count, ids = request("ids", "INBOX")
+    if (not isinstance(account, str) or not account or type(count) is not int or count != len(ids)
+            or any(type(i) is not int or i < 1 for i in ids) or len(set(ids)) != count):
+        raise InventoryError("Apple Mail Inbox membership is inconsistent")
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=2)) as index:
+        index.execute("PRAGMA query_only=ON")
+        index.execute("BEGIN")
+        headers = inventory_headers(index, account, "INBOX", ids)
+        identities = indexed_identities(index, ids)
         with closing(sqlite3.connect(database)) as state:
             state.executescript(SCHEMA)
-            result = record(state, account, "INBOX", headers, identities)
+            account_hash = hashlib.sha256(account.encode()).hexdigest()
+            pending = {row[0] for row in state.execute("""
+                SELECT d.mail_id FROM yahoo_header_decisions AS d
+                LEFT JOIN yahoo_reviewed_pending AS p ON p.account=d.account AND p.folder=d.folder
+                AND p.mail_id=d.mail_id AND p.fingerprint=d.fingerprint AND p.revision=?
+                WHERE d.account=? AND d.folder='INBOX' AND d.category=12 AND p.mail_id IS NULL
+            """, (REVISION, account_hash))}
+            excerpt_ids = [row[0] for row in headers if row[0] in pending
+                           and (row[6] or "").rsplit("@", 1)[-1].casefold() in SUMMARY_DOMAINS
+                           and classify(row[6], row[7]) == 12]
+            excerpts = {}
+            for first in range(0, len(excerpt_ids), 500):
+                chunk = excerpt_ids[first:first + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                excerpts.update(index.execute(f"""
+                    SELECT m.ROWID, substr(s.summary,1,800) FROM messages AS m
+                    JOIN summaries AS s ON s.ROWID=m.summary WHERE m.ROWID IN ({placeholders})
+                """, chunk))
+            result = record(state, account, "INBOX", headers, identities, excerpts)
     classify_group.cache_clear()
-    return {**result, "elapsed_seconds": round(time.monotonic() - started, 3),
+    return {**result, "excerpt_samples": len(excerpts), "elapsed_seconds": round(time.monotonic() - started, 3),
             "server_importance_verified": False}
 
 

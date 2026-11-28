@@ -4,9 +4,15 @@ from unittest.mock import patch
 
 from apple_mail_inventory import InventoryError
 from yahoo_classification import SCHEMA, classify, inventory_headers, record
+from yahoo_reviewed_templates import classify_excerpt
 
 
 class YahooClassificationTest(unittest.TestCase):
+    def test_excerpt_requires_supported_purpose_and_preserves_ambiguous_actions(self):
+        self.assertEqual(classify_excerpt("offers@pinkoi.com", "一起來看看", "本週優惠，立即選購"), 10)
+        self.assertEqual(classify_excerpt("offers@pinkoi.com", "一起來看看", "本週優惠，立即選購。退款進度已更新"), 12)
+        self.assertEqual(classify_excerpt("offers@pinkoi.com.example.invalid", "一起來看看", "本週優惠，立即選購"), 12)
+        self.assertEqual(classify_excerpt("editor@vogue.com.tw", "本週專欄", "編輯推薦，閱讀全文。"), 9)
     def test_reviewed_groups_distinguish_editorial_billing_and_bids(self):
         self.assertEqual(classify("editor@daily.techbang.com", "科技新訊｜電腦開箱｜相機評測"), 9)
         self.assertEqual(classify("store@email.apple.com", "您的 Apple 開立發票通知"), 7)
