@@ -37,6 +37,13 @@ CREATE TABLE IF NOT EXISTS yahoo_stable_decisions (
     headers TEXT NOT NULL, category INTEGER NOT NULL,
     PRIMARY KEY (account, folder, identity)
 );
+CREATE TABLE IF NOT EXISTS yahoo_inbox_pending (
+    account TEXT NOT NULL, mail_id INTEGER NOT NULL,
+    PRIMARY KEY (account, mail_id)
+);
+CREATE TABLE IF NOT EXISTS yahoo_inbox_queue_initialized (
+    account TEXT PRIMARY KEY
+);
 """
 
 RULES = {
@@ -128,6 +135,7 @@ def record(db, account, folder, rows, identities=None, excerpts=None):
     updates = []
     pending_updates = []
     stable_updates = []
+    pending_current = set()
     received_new = revised = resolved = reused_identity = resolved_by_excerpt = 0
     flagged = retained = unread = 0
     dates = []
@@ -167,6 +175,8 @@ def record(db, account, folder, rows, identities=None, excerpts=None):
         if unique and category != 12 and alias != (headers, category):
             stable_updates.append((account, folder, identity, headers, category))
         categories[category] += 1
+        if category == 12:
+            pending_current.add(mail_id)
         flagged += bool(star)
         unread += not read
         retained += bool(star or urgent or category in RETAINED_CATEGORIES)
@@ -185,8 +195,22 @@ def record(db, account, folder, rows, identities=None, excerpts=None):
             INSERT INTO yahoo_stable_decisions VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(account, folder, identity) DO UPDATE SET headers=excluded.headers, category=excluded.category
         """, stable_updates)
+        left_pending = 0
+        if folder == "INBOX":
+            initialized = db.execute("SELECT 1 FROM yahoo_inbox_queue_initialized WHERE account=?", (account,)).fetchone()
+            prior_queue = {row[0] for row in db.execute("SELECT mail_id FROM yahoo_inbox_pending WHERE account=?", (account,))}
+            if not initialized:
+                prior_queue = {key for key, value in previous.items() if value[1] == 12}
+                db.execute("INSERT INTO yahoo_inbox_queue_initialized VALUES (?)", (account,))
+                add = pending_current
+            else:
+                add = pending_current - prior_queue
+            left_pending = len(prior_queue - {row[0] for row in rows})
+            db.executemany("DELETE FROM yahoo_inbox_pending WHERE account=? AND mail_id=?",
+                           ((account, key) for key in prior_queue - pending_current))
+            db.executemany("INSERT INTO yahoo_inbox_pending VALUES (?,?)", ((account, key) for key in add))
     return {"new": received_new, "reused_identity": reused_identity, "reviewed_pending": revised, "resolved_pending": resolved,
-            "resolved_by_excerpt": resolved_by_excerpt,
+            "resolved_by_excerpt": resolved_by_excerpt, "excluded_pending_outside_inbox": left_pending,
             "seen": len(rows), "classified": len(rows) - categories[12],
             "categories": dict(categories), "flagged": flagged, "retain_in_inbox": retained,
             "unread": unread, "pending": categories[12], "eligible_for_move": 0,

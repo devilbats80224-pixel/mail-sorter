@@ -2,7 +2,7 @@
 
 import re
 
-REVISION = "2026-11-28.3"
+REVISION = "2026-11-28.4"
 
 # Each rule requires both an exact sender domain and a purpose-specific subject.
 SUBJECTS = {
@@ -33,12 +33,17 @@ SUBJECTS = {
     "top-link.com.tw": ((10, r"免費索票中|門票限時領取|限量免費.{0,15}搶先報名"),),
 }
 GROUP_TEMPLATES = {
+    "mail.cake.me": ((1, r"熱烈招募中"),),
+    "team.cake.me": ((1, r"已收到你的應徵資料"),),
+    "twitch.tv": ((9, r"開台了[：:]"),),
+    "singoldating.com": ((11, r"最新訊息接收提示"),),
+    "518.com.tw": ((9, r"年收入低於這金額免繳稅"),),
     "mebill-mail.fetnet.net": ((2, r"遠傳.{0,15}(帳單|繳費通知)|電信.{0,10}電子帳單"),),
     "hohoho.com.tw": (
         (6, r"^HoHo[-－](訂購通知信|退款完成通知信)$"),
         (8, r"^【HoHo[-－]紅利到期提醒】|^【通知】紅利即將過期"),
     ),
-    "info.foodpanda.com.tw": ((10, r"開信領取.{0,12}折扣優惠|折扣優惠.{0,7}等你領取|採買\s*\+\s*優惠"),),
+    "info.foodpanda.com.tw": ((10, r"開信領取.{0,12}折扣優惠|折扣優惠.{0,7}等你領取|採買\s*\+\s*優惠|鍋物湯頭與配料都超推"),),
     "citiesocial.com": ((5, r"^【[^】]+】.{0,12}(慎防假冒|.{0,5}防詐騙|.{0,5}資訊安全聲明)"),),
     "pinkoi.com": ((10, r"全站消費現折|水瓶下殺|專屬訂戶的隱藏折扣碼|會員日.{0,18}(折抵|免運|折扣)"),),
     "bid.tw.yahoo.net": ((10, r"限時好價|天天免運|火熱競標中|一次逛|滿.{0,8}免運"),),

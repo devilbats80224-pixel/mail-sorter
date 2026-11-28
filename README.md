@@ -70,6 +70,10 @@ bounded local Apple Mail excerpts when the subject still leaves the purpose
 unclear. Excerpts are evaluated in memory and are excluded from reports and
 the decision database. Conflicts and indications of an account, payment, or
 order action remain pending; the excerpt cannot authorize any mail move.
+After a reconciled Inbox snapshot, its live pending queue excludes identities
+no longer in Inbox. Historical decisions and move receipts remain intact.
+Disappearance from Inbox alone cannot distinguish manual deletion, a manual
+move, or a local visibility change and does not count as a successful move.
 
 `python3 -B yahoo_daily.py` is the read-only candidate entry point for a
 Taipei-time 08:00 slot. It records a successful aggregate observation once

@@ -8,6 +8,20 @@ from yahoo_reviewed_templates import classify_excerpt
 
 
 class YahooClassificationTest(unittest.TestCase):
+    def test_manually_removed_or_moved_mail_leaves_only_the_live_queue(self):
+        first = (1, "a", 1, False, False, False, "sender@example.invalid", "unknown A")
+        second = (2, "b", 2, False, False, False, "sender@example.invalid", "unknown B")
+        with sqlite3.connect(":memory:") as db:
+            db.executescript(SCHEMA)
+            record(db, "account", "INBOX", [first, second])
+            result = record(db, "account", "INBOX", [second])
+            self.assertEqual(result["excluded_pending_outside_inbox"], 1)
+            self.assertEqual(result["pending"], 1)
+            self.assertEqual(result["new"], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM yahoo_header_decisions").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT mail_id FROM yahoo_inbox_pending").fetchall(), [(2,)])
+            returned = record(db, "account", "INBOX", [first, second])
+            self.assertEqual((returned["new"], returned["pending"]), (0, 2))
     def test_excerpt_requires_supported_purpose_and_preserves_ambiguous_actions(self):
         self.assertEqual(classify_excerpt("offers@pinkoi.com", "一起來看看", "本週優惠，立即選購"), 10)
         self.assertEqual(classify_excerpt("offers@pinkoi.com", "一起來看看", "本週優惠，立即選購。退款進度已更新"), 12)
