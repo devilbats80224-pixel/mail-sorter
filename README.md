@@ -36,10 +36,21 @@ Run this interface on the Mac with the project launcher:
   category candidates using the first 25 local messages by default. It neither returns
   private message text nor makes a candidate eligible for a move.
 - `python3 -B apple_mail_inventory.py scan --limit 25 --budget 2` processes
-  consecutive ranges of a frozen local membership. Only reconciled ranges
-  advance the checkpoint. Rerunning with the same ordered membership resumes
-  after the last verified range, including if the batch size is reduced.
-  Coverage is scoped to that local snapshot and does not prove full Yahoo sync.
+  consecutive ranges of the current local membership that have no checkpoint.
+  Each successful batch records its Apple Mail IDs and classification outcomes,
+  so new mail and reordering do not invalidate those records. A batch with
+  unexpected IDs or incomplete metadata leaves its checkpoint unchanged.
+  Previous aggregate-only batches remain valid for their original ordered
+  membership. On a Mail library rebuild, start with a fresh state and retain
+  the previous database as a backup. The scan reports local coverage and
+  historical flag observations, which must never authorize a server move.
+
+For a candidate run installed on internal storage, provision a private
+`~/Library/Application Support/MailSorter/state` directory and pass
+`--local-state` to `inventory` or `scan`. Copy checkpoints using SQLite's
+backup operation while the inventory is idle, then verify the destination
+before selecting it. The local option rejects redirected state paths and does
+not run the development storage preflight or use the external working tree.
 
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated
 stable count is not proof of complete server coverage. This interface contains

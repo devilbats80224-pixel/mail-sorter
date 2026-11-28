@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS preview_batches (
     start_offset INTEGER NOT NULL, end_offset INTEGER NOT NULL, stats TEXT NOT NULL,
     PRIMARY KEY (account, folder, ordered_membership, start_offset)
 );
+CREATE TABLE IF NOT EXISTS preview_messages (
+    account TEXT NOT NULL, folder TEXT NOT NULL, mail_id INTEGER NOT NULL,
+    unread INTEGER NOT NULL, outcome TEXT NOT NULL,
+    PRIMARY KEY (account, folder, mail_id)
+);
 """
 
 
@@ -107,7 +112,7 @@ def store_snapshot(db, expected_account, folder, fetched, expected_count):
     return {"local_membership": count, "new_membership_snapshot": True}
 
 
-def preview(account, expected_count, response, expected_ids=None):
+def preview_rows(account, expected_count, response, expected_ids=None):
     actual_account, ids, subjects, senders, reads, flags, colors = response
     if actual_account != account or any(len(column) != expected_count for column in
                                         (ids, subjects, senders, reads, flags, colors)):
@@ -116,16 +121,15 @@ def preview(account, expected_count, response, expected_ids=None):
         raise InventoryError("Preview contains invalid or duplicate library IDs")
     if expected_ids is not None and ids != expected_ids:
         raise InventoryError("Preview IDs did not match the frozen range")
-    stats = {"previewed": expected_count, "originally_unread": 0, "protected_by_flag": 0,
-             "promotion_candidates": 0, "newsletter_candidates": 0, "unclassified": 0,
-             "server_importance_verified": False, "eligible_for_move": 0}
-    for subject, sender, read, flagged, color in zip(subjects, senders, reads, flags, colors, strict=True):
+    rows = []
+    for mail_id, subject, sender, read, flagged, color in zip(ids, subjects, senders, reads, flags, colors, strict=True):
         if type(read) is not bool or type(flagged) is not bool or type(color) is not int:
             raise InventoryError("Preview contains an unknown read or flag value")
-        stats["originally_unread"] += not read
         if flagged or color >= 0:
-            stats["protected_by_flag"] += 1
+            rows.append((mail_id, not read, "protected_by_flag"))
             continue
+        if not isinstance(subject, str) or not isinstance(sender, str):
+            raise InventoryError("Preview contains unknown sender or subject metadata")
         domain = parseaddr(sender)[1].rpartition("@")[2].casefold()
         is_travel_news = domain in {"newsletter.trip.com"}
         is_retail_news = domain == "foodpanda.com" or domain.endswith(".foodpanda.com")
@@ -133,12 +137,28 @@ def preview(account, expected_count, response, expected_ids=None):
         if not protection and (is_travel_news or is_retail_news) and re.search(
             r"折扣|限時優惠|專屬優惠|獨家優惠|抽獎|促銷|好康|discount|special offer|black friday", subject, re.I
         ):
-            stats["promotion_candidates"] += 1
+            outcome = "promotion_candidates"
         elif not protection and is_travel_news and re.search(r"旅遊情報|旅遊靈感|旅行熱話|travel newsletter", subject, re.I):
-            stats["newsletter_candidates"] += 1
+            outcome = "newsletter_candidates"
         else:
-            stats["unclassified"] += 1
-    return stats
+            outcome = "unclassified"
+        rows.append((mail_id, not read, outcome))
+    return rows
+
+
+def summarize_preview(rows):
+    totals = Counter(previewed=0, originally_unread=0, protected_by_flag=0,
+                     promotion_candidates=0, newsletter_candidates=0, unclassified=0)
+    for _, unread, outcome in rows:
+        totals["previewed"] += 1
+        totals["originally_unread"] += unread
+        totals[outcome] += 1
+    return totals
+
+
+def preview(account, expected_count, response, expected_ids=None):
+    totals = summarize_preview(preview_rows(account, expected_count, response, expected_ids))
+    return {**totals, "server_importance_verified": False, "eligible_for_move": 0}
 
 
 def scan_preview(db, account, folder, initial, batch_size, budget, fetch):
@@ -154,32 +174,73 @@ def scan_preview(db, account, folder, initial, batch_size, budget, fetch):
         "SELECT start_offset, end_offset, stats FROM preview_batches "
         "WHERE account=? AND folder=? AND ordered_membership=? ORDER BY start_offset", scope
     ).fetchall()
-    cursor = 0
-    totals = Counter()
+    legacy_end = 0
+    legacy_totals = Counter()
     for start, end, data in previous:
-        if start != cursor or not start < end <= count:
+        if start != legacy_end or not start < end <= count:
             raise InventoryError("Stored preview batches have a gap or overlap")
-        totals.update(json.loads(data))
-        cursor = end
-    resumed_at = cursor
-    for _ in range(budget):
-        if cursor == count:
-            break
-        end = min(cursor + batch_size, count)
-        values = preview(account, end - cursor, fetch(cursor + 1, end), ids[cursor:end])
-        del values["server_importance_verified"]
-        del values["eligible_for_move"]
+        values = json.loads(data)
+        if values.get("previewed") != end - start:
+            raise InventoryError("Stored preview count differs from its original range")
+        legacy_totals.update(values)
+        legacy_end = end
+    current = set(ids[legacy_end:])
+    verified = {
+        mail_id: (mail_id, unread, outcome)
+        for mail_id, unread, outcome in db.execute(
+            "SELECT mail_id, unread, outcome FROM preview_messages WHERE account=? AND folder=?",
+            (account_hash, folder),
+        )
+        if mail_id in current
+    }
+    totals = summarize_preview(verified.values())
+    totals.update(legacy_totals)
+    resumed_at = totals["previewed"]
+    cursor = legacy_end
+    while cursor < count and budget > 0:
+        if ids[cursor] in verified:
+            cursor += 1
+            continue
+        end = cursor + 1
+        while end < min(cursor + batch_size, count) and ids[end] not in verified:
+            end += 1
+        rows = preview_rows(account, end - cursor, fetch(cursor + 1, end), ids[cursor:end])
         with db:
-            db.execute("INSERT INTO preview_batches VALUES (?, ?, ?, ?, ?, ?)",
-                       (*scope, cursor, end, json.dumps(values)))
-        totals.update(values)
+            db.executemany("INSERT INTO preview_messages VALUES (?, ?, ?, ?, ?)",
+                           ((account_hash, folder, *row) for row in rows))
+        totals.update(summarize_preview(rows))
         cursor = end
-    return {"snapshot_total": count, "resumed_at": resumed_at, "processed": cursor,
-            "remaining_in_local_snapshot": count - cursor, "coverage": dict(totals),
+        budget -= 1
+    processed = totals["previewed"]
+    return {"snapshot_total": count, "resumed_at": resumed_at, "processed": processed,
+            "remaining_in_local_snapshot": count - processed, "coverage": dict(totals),
             "server_sync_verified": False, "eligible_for_move": 0}
 
 
-def run(action, folder, ordinal, limit=25, budget=4):
+def state_directory(local_state):
+    if local_state:
+        directory = Path.home() / "Library/Application Support/MailSorter/state"
+        if (directory.resolve() != directory or not directory.is_dir()
+                or directory.stat().st_dev != Path.home().stat().st_dev):
+            raise InventoryError("Initialize the private MailSorter state directory first")
+        for name in ("apple-mail.sqlite3", "apple-mail.sqlite3-wal", "apple-mail.sqlite3-shm",
+                     "apple-mail.sqlite3-journal", "apple-mail.lock"):
+            if (directory / name).is_symlink():
+                raise InventoryError("MailSorter state must use local files")
+        return directory
+    runtime = ROOT / ".runtime"
+    preflight = Path.home() / ".codex/workflows/project-artifact-preflight"
+    result = subprocess.run(
+        [str(preflight), "--project", "自動分類信箱", "--destination", str(runtime / "apple-mail.sqlite3"),
+         "--classification", "PROJECT_DATA", "--receipt", str(runtime / "preflight-apple-mail-db.json")],
+        stdout=subprocess.DEVNULL, check=False,
+    )
+    if result.returncode:
+        raise InventoryError("Project data path was not approved")
+    return runtime
+
+
+def run(action, folder, ordinal, limit=25, budget=4, local_state=False):
     account, rows = request("folders")
     if not isinstance(account, str) or not account:
         raise InventoryError("No usable Apple Mail account identifier")
@@ -205,16 +266,8 @@ def run(action, folder, ordinal, limit=25, budget=4):
         if not all(result[key] for key in keys[-3:]):
             raise InventoryError("Mail state changed during the probe")
         return result
-    runtime = ROOT / ".runtime"
+    runtime = state_directory(local_state)
     database = runtime / "apple-mail.sqlite3"
-    preflight = Path.home() / ".codex/workflows/project-artifact-preflight"
-    result = subprocess.run(
-        [str(preflight), "--project", "自動分類信箱", "--destination", str(database),
-         "--classification", "PROJECT_DATA", "--receipt", str(runtime / "preflight-apple-mail-db.json")],
-        stdout=subprocess.DEVNULL, check=False,
-    )
-    if result.returncode:
-        raise InventoryError("Project data path was not approved")
     os.umask(0o077)
     with (runtime / "apple-mail.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -236,9 +289,11 @@ if __name__ == "__main__":
     parser.add_argument("--ordinal", type=int, default=1)
     parser.add_argument("--limit", type=int, default=25, help="preview batch size (1–100)")
     parser.add_argument("--budget", type=int, default=4, help="maximum preview batches in one scan")
+    parser.add_argument("--local-state", action="store_true", help="use the private Mac MailSorter state directory")
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args.action, args.folder, args.ordinal, args.limit, args.budget), ensure_ascii=False))
+        print(json.dumps(run(args.action, args.folder, args.ordinal, args.limit, args.budget, args.local_state),
+                         ensure_ascii=False))
     except InventoryError as error:
         print(error, file=sys.stderr)
         sys.exit(1)
