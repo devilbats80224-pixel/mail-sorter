@@ -83,6 +83,9 @@ def summarize(batches, locations):
         counts = Counter()
         destination = CATEGORIES[8 if kind == "newsletter" else 9]
         for _, identity in members:
+            if locations is None:
+                counts["local_identity_unobserved"] += 1
+                continue
             matches = locations.get(identity, ())
             if len(matches) != 1:
                 counts["ambiguous" if matches else "outside_visible_scope"] += 1
@@ -114,6 +117,20 @@ def verify_due(db, account, batches, now, connection):
         return {"status": "server_receipt_not_ready"}
 
 
+def read_local_index(index_path, account, identities):
+    try:
+        index = sqlite3.connect(index_path.as_uri() + "?mode=ro", uri=True, timeout=2)
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", 0) & 255 != sqlite3.SQLITE_CANTOPEN:
+            raise
+        return {}, None, "index_cannot_open"
+    with closing(index):
+        index.execute("PRAGMA query_only=ON")
+        index.execute("BEGIN")
+        counts, locations = local_inventory(index, account, identities)
+    return counts, locations, "index_available"
+
+
 def run(server_connection=None):
     runtime = state_directory(True)
     os.umask(0o077)
@@ -125,13 +142,12 @@ def run(server_connection=None):
         native = check_folders(folders)
         batches = active_batches(state, key)
         index_path = Path.home() / "Library/Mail/V10/MailData/Envelope Index"
-        with closing(sqlite3.connect(index_path.as_uri() + "?mode=ro", uri=True, timeout=2)) as index:
-            index.execute("PRAGMA query_only=ON")
-            index.execute("BEGIN")
-            counts, locations = local_inventory(index, account, {identity for _, _, _, rows, _ in batches for _, identity in rows})
+        identities = {identity for _, _, _, rows, _ in batches for _, identity in rows}
+        counts, locations, index_status = read_local_index(index_path, account, identities)
         now = datetime.now(timezone.utc)
         observation = {
             "checked": now.isoformat(),
+            "local_identity_source": index_status,
             "folders": {name: {**native[name], "local_index_messages": counts.get(name)}
                         for name in ("INBOX", CATEGORIES[8], CATEGORIES[9]) if name in native},
             "receipts": summarize(batches, locations),
