@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from apple_mail_inventory import CATEGORIES, SCHEMA, InventoryError, check_folders, preview, request, store_snapshot
+from apple_mail_inventory import CATEGORIES, SCHEMA, InventoryError, check_folders, preview, request, scan_preview, store_snapshot
 
 
 class AppleMailInventoryTest(unittest.TestCase):
@@ -53,6 +53,37 @@ class AppleMailInventoryTest(unittest.TestCase):
         self.assertEqual(result["protected_by_flag"], 1)
         self.assertEqual(result["unclassified"], 1)
         self.assertEqual(result["eligible_for_move"], 0)
+
+    @staticmethod
+    def preview_response(ids):
+        n = len(ids)
+        return ["account", ids, ["Info"] * n, ["fixture@example.invalid"] * n,
+                [False] * n, [False] * n, [-1] * n]
+
+    def test_resume_skips_verified_batches_and_accepts_a_smaller_batch(self):
+        frozen = ["account", 4, [7, 5, 6, 8]]
+        with patch.object(self, "preview_response", side_effect=[
+            self.preview_response([7, 5]), InventoryError("timed out"),
+        ]):
+            with self.assertRaisesRegex(InventoryError, "timed out"):
+                scan_preview(self.db, "account", "INBOX", frozen, 2, 2,
+                             lambda lo, hi: self.preview_response(frozen[2][lo - 1:hi]))
+        def remaining(lo, hi):
+            self.assertGreaterEqual(lo, 3)
+            return self.preview_response(frozen[2][lo - 1:hi])
+
+        result = scan_preview(self.db, "account", "INBOX", frozen, 1, 2, remaining)
+        self.assertEqual((result["resumed_at"], result["processed"], result["remaining_in_local_snapshot"]),
+                         (2, 4, 0))
+        self.assertEqual(result["coverage"]["previewed"], 4)
+        self.assertEqual(result["eligible_for_move"], 0)
+
+    def test_range_change_does_not_advance_checkpoint(self):
+        frozen = ["account", 2, [5, 7]]
+        with self.assertRaisesRegex(InventoryError, "frozen range"):
+            scan_preview(self.db, "account", "INBOX", frozen, 2, 1,
+                         lambda lo, hi: self.preview_response([7, 5]))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM preview_batches").fetchone(), (0,))
 
     def test_retry_confirms_query_without_claiming_partial_result(self):
         success = subprocess.CompletedProcess([], 0, '["account",[]]', "")

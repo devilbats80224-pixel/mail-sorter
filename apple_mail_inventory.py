@@ -1,6 +1,7 @@
 """Read local Yahoo mailbox metadata through Apple Mail's AppleScript interface."""
 
 import argparse
+from collections import Counter
 import fcntl
 import hashlib
 import json
@@ -30,6 +31,11 @@ CREATE TABLE IF NOT EXISTS inventory (
 CREATE TABLE IF NOT EXISTS snapshots (
     id INTEGER PRIMARY KEY, account TEXT NOT NULL, folder TEXT NOT NULL,
     membership TEXT NOT NULL, count INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS preview_batches (
+    account TEXT NOT NULL, folder TEXT NOT NULL, ordered_membership TEXT NOT NULL,
+    start_offset INTEGER NOT NULL, end_offset INTEGER NOT NULL, stats TEXT NOT NULL,
+    PRIMARY KEY (account, folder, ordered_membership, start_offset)
 );
 """
 
@@ -101,13 +107,15 @@ def store_snapshot(db, expected_account, folder, fetched, expected_count):
     return {"local_membership": count, "new_membership_snapshot": True}
 
 
-def preview(account, expected_count, response):
+def preview(account, expected_count, response, expected_ids=None):
     actual_account, ids, subjects, senders, reads, flags, colors = response
     if actual_account != account or any(len(column) != expected_count for column in
                                         (ids, subjects, senders, reads, flags, colors)):
         raise InventoryError("Preview account or membership changed")
     if any(type(value) is not int or value < 1 for value in ids) or len(set(ids)) != expected_count:
         raise InventoryError("Preview contains invalid or duplicate library IDs")
+    if expected_ids is not None and ids != expected_ids:
+        raise InventoryError("Preview IDs did not match the frozen range")
     stats = {"previewed": expected_count, "originally_unread": 0, "protected_by_flag": 0,
              "promotion_candidates": 0, "newsletter_candidates": 0, "unclassified": 0,
              "server_importance_verified": False, "eligible_for_move": 0}
@@ -133,7 +141,45 @@ def preview(account, expected_count, response):
     return stats
 
 
-def run(action, folder, ordinal, limit=25):
+def scan_preview(db, account, folder, initial, batch_size, budget, fetch):
+    observed_account, count, ids = initial
+    if observed_account != account or type(count) is not int or len(ids) != count:
+        raise InventoryError("Ordered source snapshot does not reconcile")
+    if any(type(x) is not int or x < 1 for x in ids) or len(set(ids)) != count:
+        raise InventoryError("Ordered source snapshot has invalid or duplicate IDs")
+    account_hash = hashlib.sha256(account.encode()).hexdigest()
+    order_hash = hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest()
+    scope = (account_hash, folder, order_hash)
+    previous = db.execute(
+        "SELECT start_offset, end_offset, stats FROM preview_batches "
+        "WHERE account=? AND folder=? AND ordered_membership=? ORDER BY start_offset", scope
+    ).fetchall()
+    cursor = 0
+    totals = Counter()
+    for start, end, data in previous:
+        if start != cursor or not start < end <= count:
+            raise InventoryError("Stored preview batches have a gap or overlap")
+        totals.update(json.loads(data))
+        cursor = end
+    resumed_at = cursor
+    for _ in range(budget):
+        if cursor == count:
+            break
+        end = min(cursor + batch_size, count)
+        values = preview(account, end - cursor, fetch(cursor + 1, end), ids[cursor:end])
+        del values["server_importance_verified"]
+        del values["eligible_for_move"]
+        with db:
+            db.execute("INSERT INTO preview_batches VALUES (?, ?, ?, ?, ?, ?)",
+                       (*scope, cursor, end, json.dumps(values)))
+        totals.update(values)
+        cursor = end
+    return {"snapshot_total": count, "resumed_at": resumed_at, "processed": cursor,
+            "remaining_in_local_snapshot": count - cursor, "coverage": dict(totals),
+            "server_sync_verified": False, "eligible_for_move": 0}
+
+
+def run(action, folder, ordinal, limit=25, budget=4):
     account, rows = request("folders")
     if not isinstance(account, str) or not account:
         raise InventoryError("No usable Apple Mail account identifier")
@@ -143,13 +189,13 @@ def run(action, folder, ordinal, limit=25):
                 "server_sync_verified": False}
     if folder not in folders:
         raise InventoryError("Folder was not verified on the Yahoo account")
+    if action in {"preview", "scan"} and not 1 <= limit <= 100:
+        raise InventoryError("Preview limit must be between 1 and 100")
     if action == "preview":
-        if not 1 <= limit <= 100:
-            raise InventoryError("Preview limit must be between 1 and 100")
         count = min(limit, folders[folder]["local_messages"])
         if not count:
             raise InventoryError("The preview mailbox is empty")
-        return preview(account, count, request("preview", folder, str(count)))
+        return preview(account, count, request("preview", folder, "1", str(count)))
     if action == "probe":
         if not 1 <= ordinal <= min(100, folders[folder]["local_messages"]):
             raise InventoryError("Probe ordinal must identify one of the first 100 locally available messages")
@@ -174,18 +220,25 @@ def run(action, folder, ordinal, limit=25):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with sqlite3.connect(database) as db:
             db.executescript(SCHEMA)
-            return store_snapshot(db, account, folder, request("ids", folder), folders[folder]["local_messages"])
+            initial = request("ids", folder)
+            if action == "scan":
+                if not 1 <= budget <= 16 or initial[1] != folders[folder]["local_messages"]:
+                    raise InventoryError("Invalid scan budget or source mailbox changed")
+                return scan_preview(db, account, folder, initial, limit, budget,
+                                    lambda lo, hi: request("preview", folder, str(lo), str(hi)))
+            return store_snapshot(db, account, folder, initial, folders[folder]["local_messages"])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["counts", "probe", "inventory", "preview"])
+    parser.add_argument("action", choices=["counts", "probe", "inventory", "preview", "scan"])
     parser.add_argument("--folder", default="INBOX")
     parser.add_argument("--ordinal", type=int, default=1)
     parser.add_argument("--limit", type=int, default=25, help="preview batch size (1–100)")
+    parser.add_argument("--budget", type=int, default=4, help="maximum preview batches in one scan")
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args.action, args.folder, args.ordinal, args.limit), ensure_ascii=False))
+        print(json.dumps(run(args.action, args.folder, args.ordinal, args.limit, args.budget), ensure_ascii=False))
     except InventoryError as error:
         print(error, file=sys.stderr)
         sys.exit(1)

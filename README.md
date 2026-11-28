@@ -35,8 +35,25 @@ Run this interface on the Mac with the project launcher:
 - `python3 -B apple_mail_inventory.py preview` counts limited, provisional
   category candidates using the first 25 local messages by default. It neither returns
   private message text nor makes a candidate eligible for a move.
+- `python3 -B apple_mail_inventory.py scan --limit 25 --budget 2` processes
+  consecutive ranges of a frozen local membership. Only reconciled ranges
+  advance the checkpoint. Rerunning with the same ordered membership resumes
+  after the last verified range, including if the batch size is reduced.
+  Coverage is scoped to that local snapshot and does not prove full Yahoo sync.
 
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated
 stable count is not proof of complete server coverage. This interface contains
 no mailbox mutation code. Importance mapping, round-trip moves and unattended
 execution require a separate live acceptance check.
+
+### Thunderbird comparison
+
+An independently authorized Thunderbird profile can compare normal Yahoo IMAP
+with the export host documented by Yahoo. On this Mac, the diagnostic launcher
+uses a verified Mozilla bundle under the project's ignored runtime directory.
+It creates an isolated profile and disables automatic mark-as-read. The owner
+completes Yahoo's OAuth sign-in. Use IMAP, SSL/TLS, port 993 and OAuth2. First
+measure the export host `export.imap.mail.yahoo.com` against the existing Apple
+Mail and Yahoo web view. To establish a server limit, compare both hosts in
+matching client configurations and record counts, oldest/newest dates and
+existing nonempty categories. The launcher never reads the profile's secrets.
