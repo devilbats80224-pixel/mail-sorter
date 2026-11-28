@@ -1,0 +1,152 @@
+"""Read local Yahoo mailbox metadata through Apple Mail's AppleScript interface."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SCRIPT = ROOT / "apple_mail.applescript"
+CATEGORIES = (
+    "01 求職與面試", "02 銀行與帳務", "03 投資與交易", "04 AI 與程式開發",
+    "05 帳號與安全", "06 購物與物流", "07 發票與收據", "08 訂閱與會員",
+    "09 電子報與資訊", "10 廣告與促銷", "11 個人與其他", "12 待確認分類",
+)
+SYSTEM = {"INBOX", "Archive", "Sent", "Draft", "Drafts"}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS inventory (
+    account TEXT NOT NULL, folder TEXT NOT NULL, mail_id INTEGER NOT NULL,
+    first_snapshot INTEGER NOT NULL, last_snapshot INTEGER NOT NULL,
+    PRIMARY KEY (account, folder, mail_id)
+);
+CREATE TABLE IF NOT EXISTS snapshots (
+    id INTEGER PRIMARY KEY, account TEXT NOT NULL, folder TEXT NOT NULL,
+    membership TEXT NOT NULL, count INTEGER NOT NULL
+);
+"""
+
+
+class InventoryError(Exception):
+    """An error without mailbox data or credentials."""
+
+
+def request(*arguments):
+    for attempt in range(3):
+        try:
+            result = subprocess.run(
+                ["/usr/bin/osascript", str(SCRIPT), *arguments],
+                capture_output=True, text=True, timeout=50, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            result = None
+        if result is not None and result.returncode == 0:
+            return json.loads(result.stdout)
+        if result is not None:
+            if "(-1743)" in result.stderr:
+                raise InventoryError("macOS Automation permission for Mail is required")
+            if "(-1712)" not in result.stderr:
+                raise InventoryError("Apple Mail rejected the read-only query")
+        if attempt < 2:
+            time.sleep(2**attempt)
+    raise InventoryError("Apple Mail query timed out; no checkpoint was advanced")
+
+
+def check_folders(rows):
+    result = {}
+    for name, count, unread in rows:
+        if name not in SYSTEM and name not in CATEGORIES:
+            continue
+        if name in result or type(count) is not int or type(unread) is not int or not 0 <= unread <= count:
+            raise InventoryError("Unreconciled mailbox counts")
+        result[name] = {"local_messages": count, "local_unread": unread}
+    return result
+
+
+def store_snapshot(db, expected_account, folder, fetched, expected_count):
+    account, count, raw_ids = fetched
+    if account != expected_account:
+        raise InventoryError("Mail account changed during scan")
+    if type(count) is not int or count != expected_count or len(raw_ids) != count:
+        raise InventoryError("Mailbox count changed during scan; retry from folder list")
+    if any(type(value) is not int or value < 1 for value in raw_ids):
+        raise InventoryError("Unexpected Apple Mail library ID")
+    if len(set(raw_ids)) != count:
+        raise InventoryError("Duplicate Apple Mail library ID")
+    account = hashlib.sha256(account.encode()).hexdigest()
+    identity = hashlib.sha256(",".join(map(str, sorted(raw_ids))).encode()).hexdigest()
+    with db:
+        last = db.execute(
+            "SELECT id, membership FROM snapshots WHERE account=? AND folder=? ORDER BY id DESC LIMIT 1",
+            (account, folder),
+        ).fetchone()
+        if last and last[1] == identity:
+            return {"local_membership": count, "new_membership_snapshot": False}
+        scan_id = db.execute(
+            "INSERT INTO snapshots(account, folder, membership, count) VALUES (?, ?, ?, ?)",
+            (account, folder, identity, count),
+        ).lastrowid
+        db.executemany(
+            "INSERT INTO inventory VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(account, folder, mail_id) DO UPDATE SET last_snapshot=excluded.last_snapshot",
+            ((account, folder, value, scan_id, scan_id) for value in raw_ids),
+        )
+    return {"local_membership": count, "new_membership_snapshot": True}
+
+
+def run(action, folder, ordinal):
+    account, rows = request("folders")
+    if not isinstance(account, str) or not account:
+        raise InventoryError("No usable Apple Mail account identifier")
+    folders = check_folders(rows)
+    if action == "counts":
+        return {"folders": folders, "missing_categories": [x for x in CATEGORIES if x not in folders],
+                "server_sync_verified": False}
+    if folder not in folders:
+        raise InventoryError("Folder was not verified on the Yahoo account")
+    if action == "probe":
+        if not 1 <= ordinal <= min(100, folders[folder]["local_messages"]):
+            raise InventoryError("Probe ordinal must identify one of the first 100 locally available messages")
+        keys = ("id", "subject", "sender", "sample_eligible", "content", "is_read", "flagged", "flag_index",
+                "read_unchanged", "flag_unchanged", "flag_color_unchanged")
+        result = dict(zip(keys, request("probe", folder, str(ordinal)), strict=True))
+        if not all(result[key] for key in keys[-3:]):
+            raise InventoryError("Mail state changed during the probe")
+        return result
+    runtime = ROOT / ".runtime"
+    database = runtime / "apple-mail.sqlite3"
+    preflight = Path.home() / ".codex/workflows/project-artifact-preflight"
+    result = subprocess.run(
+        [str(preflight), "--project", "自動分類信箱", "--destination", str(database),
+         "--classification", "PROJECT_DATA", "--receipt", str(runtime / "preflight-apple-mail-db.json")],
+        stdout=subprocess.DEVNULL, check=False,
+    )
+    if result.returncode:
+        raise InventoryError("Project data path was not approved")
+    os.umask(0o077)
+    with (runtime / "apple-mail.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with sqlite3.connect(database) as db:
+            db.executescript(SCHEMA)
+            return store_snapshot(db, account, folder, request("ids", folder), folders[folder]["local_messages"])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["counts", "probe", "inventory"])
+    parser.add_argument("--folder", default="INBOX")
+    parser.add_argument("--ordinal", type=int, default=1)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(run(args.action, args.folder, args.ordinal), ensure_ascii=False))
+    except InventoryError as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)
+    except (OSError, sqlite3.Error, ValueError):
+        print("Invalid result, storage error, or another inventory is active.", file=sys.stderr)
+        sys.exit(1)
