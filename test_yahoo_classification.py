@@ -22,6 +22,15 @@ class YahooClassificationTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT mail_id FROM yahoo_inbox_pending").fetchall(), [(2,)])
             returned = record(db, "account", "INBOX", [first, second])
             self.assertEqual((returned["new"], returned["pending"]), (0, 2))
+
+    def test_incomplete_index_does_not_evict_pending_mail_outside_the_intersection(self):
+        rows = [(i, str(i), i, False, False, False, "sender@example.invalid", "unknown") for i in (1, 2)]
+        with sqlite3.connect(":memory:") as db:
+            db.executescript(SCHEMA)
+            record(db, "account", "INBOX", rows)
+            result = record(db, "account", "INBOX", rows[1:], complete_snapshot=False)
+            self.assertEqual(result["excluded_pending_outside_inbox"], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM yahoo_inbox_pending").fetchone(), (2,))
     def test_excerpt_requires_supported_purpose_and_preserves_ambiguous_actions(self):
         self.assertEqual(classify_excerpt("offers@pinkoi.com", "一起來看看", "本週優惠，立即選購"), 10)
         self.assertEqual(classify_excerpt("offers@pinkoi.com", "一起來看看", "本週優惠，立即選購。退款進度已更新"), 12)

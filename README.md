@@ -74,6 +74,9 @@ After a reconciled Inbox snapshot, its live pending queue excludes identities
 no longer in Inbox. Historical decisions and move receipts remain intact.
 Disappearance from Inbox alone cannot distinguish manual deletion, a manual
 move, or a local visibility change and does not count as a successful move.
+When the native Inbox identity list and local index disagree, the classifier
+can process their shared identities. Partial observations never evict
+unobserved pending items and do not close the daily slot.
 
 `python3 -B yahoo_daily.py` is the read-only candidate entry point for a
 Taipei-time 08:00 slot. It records a successful aggregate observation once

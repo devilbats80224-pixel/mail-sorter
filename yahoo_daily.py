@@ -34,6 +34,8 @@ def execute(db, now, classify):
     if latest is not None and latest >= slot:
         return {"slot": slot, "status": "already_observed"}
     result = classify()
+    if result.get("complete_snapshot") is False:
+        return {"slot": slot, "status": "partial_observation", **result}
     with db:
         db.execute("INSERT INTO yahoo_daily_observations VALUES (?, ?, ?)",
                    (slot, now.isoformat(), json.dumps(result, ensure_ascii=False)))

@@ -87,11 +87,11 @@ def classify_group(address, subject):
     return matches.pop() if len(matches) == 1 else 12
 
 
-def inventory_headers(db, account, folder, ids):
+def read_headers(db, account, folder):
     mailbox_url = f"imap://{account}/{quote(folder, safe='')}"
     matches = db.execute("SELECT rowid, total_count FROM mailboxes WHERE url=? COLLATE NOCASE",
                          (mailbox_url,)).fetchall()
-    if len(matches) != 1 or matches[0][1] != len(ids):
+    if len(matches) != 1:
         raise InventoryError("Apple Mail index folder has not reconciled")
     rows = db.execute("""
         SELECT m.ROWID, m.remote_id, m.date_received, m.read, m.flagged, m.is_urgent,
@@ -100,9 +100,22 @@ def inventory_headers(db, account, folder, ids):
         LEFT JOIN subjects AS s ON m.subject=s.ROWID
         WHERE m.mailbox=? AND m.deleted=0
     """, (matches[0][0],)).fetchall()
-    if len(rows) != len(ids) or {row[0] for row in rows} != set(ids):
+    return rows, matches[0][1]
+
+
+def inventory_headers(db, account, folder, ids):
+    rows, total = read_headers(db, account, folder)
+    if total != len(ids) or len(rows) != len(ids) or {row[0] for row in rows} != set(ids):
         raise InventoryError("Apple Mail message IDs changed or index scope differs")
     return rows
+
+
+def observed_inbox(db, account, ids):
+    rows, total = read_headers(db, account, "INBOX")
+    current = set(ids)
+    observed = [row for row in rows if row[0] in current]
+    complete = total == len(ids) == len(rows) == len(observed)
+    return observed, complete
 
 
 def indexed_identities(db, ids):
@@ -116,7 +129,7 @@ def indexed_identities(db, ids):
     return identities
 
 
-def record(db, account, folder, rows, identities=None, excerpts=None):
+def record(db, account, folder, rows, identities=None, excerpts=None, *, complete_snapshot=True):
     account = hashlib.sha256(account.encode()).hexdigest()
     previous = {row[0]: row[1:] for row in db.execute(
         """SELECT d.mail_id, d.fingerprint, d.category, p.revision
@@ -199,16 +212,18 @@ def record(db, account, folder, rows, identities=None, excerpts=None):
         if folder == "INBOX":
             initialized = db.execute("SELECT 1 FROM yahoo_inbox_queue_initialized WHERE account=?", (account,)).fetchone()
             prior_queue = {row[0] for row in db.execute("SELECT mail_id FROM yahoo_inbox_pending WHERE account=?", (account,))}
-            if not initialized:
+            if complete_snapshot and not initialized:
                 prior_queue = {key for key, value in previous.items() if value[1] == 12}
                 db.execute("INSERT INTO yahoo_inbox_queue_initialized VALUES (?)", (account,))
                 add = pending_current
             else:
                 add = pending_current - prior_queue
-            left_pending = len(prior_queue - {row[0] for row in rows})
+            observed_ids = {row[0] for row in rows}
+            left_pending = len(prior_queue - observed_ids) if complete_snapshot else 0
+            remove = (prior_queue if complete_snapshot else prior_queue & observed_ids) - pending_current
             db.executemany("DELETE FROM yahoo_inbox_pending WHERE account=? AND mail_id=?",
-                           ((account, key) for key in prior_queue - pending_current))
-            db.executemany("INSERT INTO yahoo_inbox_pending VALUES (?,?)", ((account, key) for key in add))
+                           ((account, key) for key in remove))
+            db.executemany("INSERT OR IGNORE INTO yahoo_inbox_pending VALUES (?,?)", ((account, key) for key in add))
     return {"new": received_new, "reused_identity": reused_identity, "reviewed_pending": revised, "resolved_pending": resolved,
             "resolved_by_excerpt": resolved_by_excerpt, "excluded_pending_outside_inbox": left_pending,
             "seen": len(rows), "classified": len(rows) - categories[12],
@@ -242,8 +257,8 @@ def scan_once(database, source, started):
     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=2)) as index:
         index.execute("PRAGMA query_only=ON")
         index.execute("BEGIN")
-        headers = inventory_headers(index, account, "INBOX", ids)
-        identities = indexed_identities(index, ids)
+        headers, complete = observed_inbox(index, account, ids)
+        identities = indexed_identities(index, [row[0] for row in headers])
         with closing(sqlite3.connect(database)) as state:
             state.executescript(SCHEMA)
             account_hash = hashlib.sha256(account.encode()).hexdigest()
@@ -264,9 +279,11 @@ def scan_once(database, source, started):
                     SELECT m.ROWID, substr(s.summary,1,800) FROM messages AS m
                     JOIN summaries AS s ON s.ROWID=m.summary WHERE m.ROWID IN ({placeholders})
                 """, chunk))
-            result = record(state, account, "INBOX", headers, identities, excerpts)
+            result = record(state, account, "INBOX", headers, identities, excerpts, complete_snapshot=complete)
     classify_group.cache_clear()
-    return {**result, "excerpt_samples": len(excerpts), "elapsed_seconds": round(time.monotonic() - started, 3),
+    return {**result, "complete_snapshot": complete, "native_inventory": count,
+            "unobserved_native_ids": count - len(headers),
+            "excerpt_samples": len(excerpts), "elapsed_seconds": round(time.monotonic() - started, 3),
             "server_importance_verified": False}
 
 
