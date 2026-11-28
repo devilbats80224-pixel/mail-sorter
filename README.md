@@ -52,6 +52,16 @@ backup operation while the inventory is idle, then verify the destination
 before selecting it. The local option rejects redirected state paths and does
 not run the development storage preflight or use the external working tree.
 
+`python3 -B yahoo_classification.py` reconciles the AppleScript Inbox IDs with
+Apple Mail's local Envelope Index. It opens the index read-only, fetches
+sender, subject, date and protection metadata in bulk, and saves only local
+identifiers, hashes, dates and category numbers to the private state database.
+It stops if the installed index layout or membership cannot be reconciled.
+Arrival of old or newly received mail is detected from current membership, not
+from its date. Results are classification decisions for the current Inbox;
+the command does not move mail. Subject conflicts go to review, and Yahoo
+server protection checks are required separately before any move.
+
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated
 stable count is not proof of complete server coverage. This interface contains
 no mailbox mutation code. Importance mapping, round-trip moves and unattended
