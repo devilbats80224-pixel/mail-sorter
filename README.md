@@ -33,7 +33,7 @@ Run this interface on the Mac with the project launcher:
   properties and a recognizable newsletter's plain-text content are available.
   The output contains booleans and flag state, without message text.
 - `python3 -B apple_mail_inventory.py preview` counts limited, provisional
-  category candidates using the first 100 local messages. It neither returns
+  category candidates using the first 25 local messages by default. It neither returns
   private message text nor makes a candidate eligible for a move.
 
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated

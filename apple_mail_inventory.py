@@ -133,7 +133,7 @@ def preview(account, expected_count, response):
     return stats
 
 
-def run(action, folder, ordinal):
+def run(action, folder, ordinal, limit=25):
     account, rows = request("folders")
     if not isinstance(account, str) or not account:
         raise InventoryError("No usable Apple Mail account identifier")
@@ -144,7 +144,9 @@ def run(action, folder, ordinal):
     if folder not in folders:
         raise InventoryError("Folder was not verified on the Yahoo account")
     if action == "preview":
-        count = min(100, folders[folder]["local_messages"])
+        if not 1 <= limit <= 100:
+            raise InventoryError("Preview limit must be between 1 and 100")
+        count = min(limit, folders[folder]["local_messages"])
         if not count:
             raise InventoryError("The preview mailbox is empty")
         return preview(account, count, request("preview", folder, str(count)))
@@ -180,9 +182,10 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["counts", "probe", "inventory", "preview"])
     parser.add_argument("--folder", default="INBOX")
     parser.add_argument("--ordinal", type=int, default=1)
+    parser.add_argument("--limit", type=int, default=25, help="preview batch size (1–100)")
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args.action, args.folder, args.ordinal), ensure_ascii=False))
+        print(json.dumps(run(args.action, args.folder, args.ordinal, args.limit), ensure_ascii=False))
     except InventoryError as error:
         print(error, file=sys.stderr)
         sys.exit(1)
