@@ -72,6 +72,19 @@ per due slot and leaves a failed slot eligible for later invocation. After a
 gap, the newest due invocation catches up across the current local membership.
 The candidate does not install a scheduler or enable mailbox writes.
 
+`python3 -B yahoo_batch.py plan --size 100` measures the available promotion
+cohort from four reviewed sender domains. `preflight` checks the planned batch
+against the live AppleScript flags without moving it. A controlled `apply` first
+persists the planned identities, rechecks current protection in Apple Mail,
+and issues a single mailbox move. The receipt reconciles both local folders
+by stable local message identity, independently of repeated subject lines.
+If the write result is unknown, use `reconcile` before any further batch.
+An immediate local readback can revert during sync. A prepared batch, a local
+confirmation awaiting independent Yahoo evidence, and a detected reversion all
+block further writes to this destination. Planning and classification stay
+available. The receipt has no server-confirmed count until an independent
+verification path is available.
+
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated
 stable count is not proof of complete server coverage. This interface contains
 no mailbox mutation code. Importance mapping, round-trip moves and unattended
