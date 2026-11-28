@@ -31,6 +31,7 @@ class YahooBatchTest(unittest.TestCase):
         self.assertEqual(evidence["unknown"], 2)
         self.assertEqual(evidence["read_or_protection_mismatch"], 1)
         self.assertIsNone(evidence["server_confirmed"])
+        self.assertEqual(answer([(1, 11)], {11: [(1, 0, 0)]}, {})["read_or_protection_mismatch"], 1)
 
     def test_reverted_destination_blocks_further_apply_but_allows_planning(self):
         with tempfile.TemporaryDirectory() as temp:

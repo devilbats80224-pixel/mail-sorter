@@ -59,7 +59,7 @@ def answer(members, source, destination):
             moved += 1
         elif key not in destination and source.get(key) == [(0, 0, 0)]:
             remaining += 1
-        elif key in destination and any(read or flag or urgent for read, flag, urgent in destination[key]):
+        elif any(state != (0, 0, 0) for state in source.get(key, []) + destination.get(key, [])):
             stars_or_read_changed += 1
     return {
         "expected": len(members), "local_confirmed": moved, "local_source_only": remaining,
