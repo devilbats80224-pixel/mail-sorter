@@ -1,11 +1,36 @@
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from apple_mail_inventory import InventoryError
 from yahoo_classification import SCHEMA, classify, inventory_headers, record
 
 
 class YahooClassificationTest(unittest.TestCase):
+    def test_reviewed_groups_distinguish_editorial_billing_and_bids(self):
+        self.assertEqual(classify("editor@daily.techbang.com", "科技新訊｜電腦開箱｜相機評測"), 9)
+        self.assertEqual(classify("store@email.apple.com", "您的 Apple 開立發票通知"), 7)
+        self.assertEqual(classify("store@email.apple.com", "訂閱項目已確認"), 8)
+        self.assertEqual(classify("notice@rutenmail.com.tw", "露露通有訊息，等待回覆!"), 6)
+        self.assertEqual(classify("notice@rutenmail.com.tw", "美國eBay送您限量折扣碼!現折$99"), 10)
+        self.assertEqual(classify("notice@rutenmail.com.tw", "訂單取消，請查收限量折扣碼"), 12)
+        self.assertEqual(classify("notice@rutenmail.com.tw.example.invalid", "美國eBay送您限量折扣碼!現折$99"), 12)
+
+    def test_new_template_revision_revisits_only_pending_rows(self):
+        sample = [(1, "stable", 100, False, False, False, "a@example.invalid", "unknown"),
+                  (2, "other", 99, False, False, False, "b@example.invalid", "登入異常")]
+        with sqlite3.connect(":memory:") as state:
+            state.executescript(SCHEMA)
+            self.assertEqual(record(state, "account", "INBOX", sample)["pending"], 1)
+            with patch("yahoo_classification.REVISION", "next"), \
+                    patch("yahoo_classification.classify", return_value=9) as classify:
+                result = record(state, "account", "INBOX", sample)
+            self.assertEqual(result["new"], 0)
+            self.assertEqual(result["resolved_pending"], 1)
+            self.assertEqual(result["categories"][5], 1)
+            self.assertEqual(result["categories"][9], 1)
+            classify.assert_called_once_with("a@example.invalid", "unknown")
+
     def test_one_sender_can_be_financial_security_or_marketing(self):
         sender = "bank@example.invalid"
         self.assertEqual(classify(sender, "轉帳成功通知"), 2)

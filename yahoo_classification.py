@@ -18,12 +18,18 @@ from email.utils import parseaddr
 from urllib.parse import quote
 
 from apple_mail_inventory import CATEGORIES, InventoryError, request, state_directory
+from yahoo_reviewed_templates import REVISION, reviewed_matches
 
 CLASSIFIER_VERSION = 1
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS yahoo_header_decisions (
     account TEXT NOT NULL, folder TEXT NOT NULL, mail_id INTEGER NOT NULL,
     fingerprint TEXT NOT NULL, received INTEGER, category INTEGER NOT NULL,
+    PRIMARY KEY (account, folder, mail_id)
+);
+CREATE TABLE IF NOT EXISTS yahoo_reviewed_pending (
+    account TEXT NOT NULL, folder TEXT NOT NULL, mail_id INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL, revision TEXT NOT NULL,
     PRIMARY KEY (account, folder, mail_id)
 );
 """
@@ -59,6 +65,7 @@ def classify_group(address, subject):
         return 12
     matches = {category for category, pattern in PATTERNS.items() if pattern.search(subject)}
     domain = address.rsplit("@", 1)[1]
+    matches.update(reviewed_matches(domain, subject))
     if not matches and domain == "newsletter.trip.com" and re.search(r"旅遊情報|旅遊靈感|旅行熱話", subject):
         return 9
     if domain == "newsletter.trip.com" and TRAVEL_OFFER.search(subject):
@@ -89,11 +96,16 @@ def inventory_headers(db, account, folder, ids):
 def record(db, account, folder, rows):
     account = hashlib.sha256(account.encode()).hexdigest()
     previous = {row[0]: row[1:] for row in db.execute(
-        "SELECT mail_id, fingerprint, category FROM yahoo_header_decisions WHERE account=? AND folder=?",
+        """SELECT d.mail_id, d.fingerprint, d.category, p.revision
+           FROM yahoo_header_decisions AS d LEFT JOIN yahoo_reviewed_pending AS p
+           ON d.account=p.account AND d.folder=p.folder AND d.mail_id=p.mail_id AND d.fingerprint=p.fingerprint
+           WHERE d.account=? AND d.folder=?""",
         (account, folder),
     )}
     categories = Counter(dict.fromkeys(range(1, len(CATEGORIES) + 1), 0))
     updates = []
+    pending_updates = []
+    received_new = revised = resolved = 0
     flagged = retained = unread = 0
     dates = []
     for mail_id, remote_id, received, read, star, urgent, sender, subject in rows:
@@ -104,11 +116,20 @@ def record(db, account, folder, rows):
             dates.append(received)
         key = hashlib.sha256(json.dumps([CLASSIFIER_VERSION, remote_id, received, sender, subject]).encode()).hexdigest()
         seen = previous.get(mail_id)
-        if seen is not None and seen[0] == key:
+        is_known = seen is not None and seen[0] == key
+        if is_known and (seen[1] != 12 or seen[2] == REVISION):
             category = seen[1]
         else:
             category = classify(sender, subject)
-            updates.append((account, folder, mail_id, key, received, category))
+            if is_known:
+                revised += 1
+                resolved += category != 12
+            else:
+                received_new += 1
+            if not is_known or category != 12:
+                updates.append((account, folder, mail_id, key, received, category))
+            if category == 12:
+                pending_updates.append((account, folder, mail_id, key, REVISION))
         categories[category] += 1
         flagged += bool(star)
         unread += not read
@@ -119,7 +140,13 @@ def record(db, account, folder, rows):
             ON CONFLICT(account, folder, mail_id) DO UPDATE SET
                 fingerprint=excluded.fingerprint, received=excluded.received, category=excluded.category
         """, updates)
-    return {"new": len(updates), "seen": len(rows), "classified": len(rows) - categories[12],
+        db.executemany("""
+            INSERT INTO yahoo_reviewed_pending VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(account, folder, mail_id) DO UPDATE SET
+                fingerprint=excluded.fingerprint, revision=excluded.revision
+        """, pending_updates)
+    return {"new": received_new, "reviewed_pending": revised, "resolved_pending": resolved,
+            "seen": len(rows), "classified": len(rows) - categories[12],
             "categories": dict(categories), "flagged": flagged, "retain_in_inbox": retained,
             "unread": unread, "pending": categories[12], "eligible_for_move": 0,
             "oldest_local_received": min(dates, default=None), "newest_local_received": max(dates, default=None)}

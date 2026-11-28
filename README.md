@@ -62,6 +62,16 @@ from its date. Results are classification decisions for the current Inbox;
 the command does not move mail. Subject conflicts go to review, and Yahoo
 server protection checks are required separately before any move.
 
+Reviewed domain-and-subject templates in `yahoo_reviewed_templates.py` have
+their own revision. A new revision reevaluates open decisions and preserves
+decisions already reached with the same message fingerprint.
+
+`python3 -B yahoo_daily.py` is the read-only candidate entry point for a
+Taipei-time 08:00 slot. It records a successful aggregate observation once
+per due slot and leaves a failed slot eligible for later invocation. After a
+gap, the newest due invocation catches up across the current local membership.
+The candidate does not install a scheduler or enable mailbox writes.
+
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated
 stable count is not proof of complete server coverage. This interface contains
 no mailbox mutation code. Importance mapping, round-trip moves and unattended
