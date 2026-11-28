@@ -5,10 +5,12 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 import time
+from email.utils import parseaddr
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -99,6 +101,38 @@ def store_snapshot(db, expected_account, folder, fetched, expected_count):
     return {"local_membership": count, "new_membership_snapshot": True}
 
 
+def preview(account, expected_count, response):
+    actual_account, ids, subjects, senders, reads, flags, colors = response
+    if actual_account != account or any(len(column) != expected_count for column in
+                                        (ids, subjects, senders, reads, flags, colors)):
+        raise InventoryError("Preview account or membership changed")
+    if any(type(value) is not int or value < 1 for value in ids) or len(set(ids)) != expected_count:
+        raise InventoryError("Preview contains invalid or duplicate library IDs")
+    stats = {"previewed": expected_count, "originally_unread": 0, "protected_by_flag": 0,
+             "promotion_candidates": 0, "newsletter_candidates": 0, "unclassified": 0,
+             "server_importance_verified": False, "eligible_for_move": 0}
+    for subject, sender, read, flagged, color in zip(subjects, senders, reads, flags, colors, strict=True):
+        if type(read) is not bool or type(flagged) is not bool or type(color) is not int:
+            raise InventoryError("Preview contains an unknown read or flag value")
+        stats["originally_unread"] += not read
+        if flagged or color >= 0:
+            stats["protected_by_flag"] += 1
+            continue
+        domain = parseaddr(sender)[1].rpartition("@")[2].casefold()
+        is_travel_news = domain in {"newsletter.trip.com"}
+        is_retail_news = domain == "foodpanda.com" or domain.endswith(".foodpanda.com")
+        protection = re.search(r"重要|帳單|發票|付款|訂單|退款|行程異動|驗證|登入|安全|security|invoice|refund|receipt|action required", subject, re.I)
+        if not protection and (is_travel_news or is_retail_news) and re.search(
+            r"折扣|限時優惠|專屬優惠|獨家優惠|抽獎|促銷|好康|discount|special offer|black friday", subject, re.I
+        ):
+            stats["promotion_candidates"] += 1
+        elif not protection and is_travel_news and re.search(r"旅遊情報|旅遊靈感|旅行熱話|travel newsletter", subject, re.I):
+            stats["newsletter_candidates"] += 1
+        else:
+            stats["unclassified"] += 1
+    return stats
+
+
 def run(action, folder, ordinal):
     account, rows = request("folders")
     if not isinstance(account, str) or not account:
@@ -109,6 +143,11 @@ def run(action, folder, ordinal):
                 "server_sync_verified": False}
     if folder not in folders:
         raise InventoryError("Folder was not verified on the Yahoo account")
+    if action == "preview":
+        count = min(100, folders[folder]["local_messages"])
+        if not count:
+            raise InventoryError("The preview mailbox is empty")
+        return preview(account, count, request("preview", folder, str(count)))
     if action == "probe":
         if not 1 <= ordinal <= min(100, folders[folder]["local_messages"]):
             raise InventoryError("Probe ordinal must identify one of the first 100 locally available messages")
@@ -138,7 +177,7 @@ def run(action, folder, ordinal):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["counts", "probe", "inventory"])
+    parser.add_argument("action", choices=["counts", "probe", "inventory", "preview"])
     parser.add_argument("--folder", default="INBOX")
     parser.add_argument("--ordinal", type=int, default=1)
     args = parser.parse_args()

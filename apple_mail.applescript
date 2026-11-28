@@ -31,6 +31,18 @@ on run args
 				set allIds to id of every message of selectedBox
 				return my encodeJSON({accountIdentifier, count of messages of selectedBox, allIds})
 			end if
+			if operation is "preview" then
+				set upperBound to (item 3 of args) as integer
+				set beforeIds to id of messages 1 thru upperBound of selectedBox
+				set subjects to subject of messages 1 thru upperBound of selectedBox
+				set senders to sender of messages 1 thru upperBound of selectedBox
+				set reads to read status of messages 1 thru upperBound of selectedBox
+				set flags to flagged status of messages 1 thru upperBound of selectedBox
+				set colors to flag index of messages 1 thru upperBound of selectedBox
+				set afterIds to id of messages 1 thru upperBound of selectedBox
+				if beforeIds is not afterIds then error "Sample changed during scan." number 1705
+				return my encodeJSON({accountIdentifier, beforeIds, subjects, senders, reads, flags, colors})
+			end if
 			if operation is not "probe" then error "Unknown action." number 1703
 			set testMessage to message ((item 3 of args) as integer) of selectedBox
 			set messageNumber to id of testMessage

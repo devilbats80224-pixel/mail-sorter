@@ -32,6 +32,9 @@ Run this interface on the Mac with the project launcher:
 - `python3 -B apple_mail_inventory.py probe --ordinal N` checks whether selected
   properties and a recognizable newsletter's plain-text content are available.
   The output contains booleans and flag state, without message text.
+- `python3 -B apple_mail_inventory.py preview` counts limited, provisional
+  category candidates using the first 100 local messages. It neither returns
+  private message text nor makes a candidate eligible for a move.
 
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated
 stable count is not proof of complete server coverage. This interface contains

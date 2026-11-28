@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from apple_mail_inventory import CATEGORIES, SCHEMA, InventoryError, check_folders, request, store_snapshot
+from apple_mail_inventory import CATEGORIES, SCHEMA, InventoryError, check_folders, preview, request, store_snapshot
 
 
 class AppleMailInventoryTest(unittest.TestCase):
@@ -42,6 +42,17 @@ class AppleMailInventoryTest(unittest.TestCase):
             with self.assertRaisesRegex(InventoryError, "Automation permission"):
                 request("folders")
             self.assertEqual(run.call_count, 1)
+
+    def test_preview_leaves_flagged_and_importance_unverified_mail_ineligible(self):
+        result = preview("account", 4, [
+            "account", [1, 2, 3, 4], ["獨家優惠", "限時優惠", "重要付款通知及優惠", "旅遊情報"],
+            ["offers@newsletter.trip.com"] * 4, [False] * 4, [False, True, False, False], [-1, 0, -1, -1],
+        ])
+        self.assertEqual(result["promotion_candidates"], 1)
+        self.assertEqual(result["newsletter_candidates"], 1)
+        self.assertEqual(result["protected_by_flag"], 1)
+        self.assertEqual(result["unclassified"], 1)
+        self.assertEqual(result["eligible_for_move"], 0)
 
     def test_retry_confirms_query_without_claiming_partial_result(self):
         success = subprocess.CompletedProcess([], 0, '["account",[]]', "")
