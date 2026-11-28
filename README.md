@@ -103,6 +103,13 @@ operation start through completion of the server check. Mail's local index
 cannot resolve the server verification gate. This installation has no
 separately approved Yahoo OAuth session, so the CLI cannot unlock writes.
 
+The read-only `yahoo_receipt_monitor.py` entry point is independent of the
+daily classification slot. It looks at the saved batches and normal local
+folders, keeps one latest aggregate observation in SQLite, and preserves
+historical move receipts. Local membership or flag differences do not
+supersede a Yahoo server receipt. With an approved independent IMAP
+connection it can perform a due server check, without replaying a move.
+
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated
 stable count is not proof of complete server coverage. This interface contains
 no mailbox mutation code. Importance mapping, round-trip moves and unattended
