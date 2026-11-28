@@ -85,6 +85,15 @@ block further writes to this destination. Planning and classification stay
 available. The receipt has no server-confirmed count until an independent
 verification path is available.
 
+The adaptive Yahoo controller uses whole independently verified batches to
+increase the next candidate size. Uncertain or limited observations reduce
+the size and persist a backoff deadline. The independent verifier takes an
+already approved Yahoo IMAP session and uses read-only folder inspection,
+exact Message-ID, and header-only FETCH with PEEK. It records throughput from
+operation start through completion of the server check. Mail's local index
+cannot resolve the server verification gate. This installation has no
+separately approved Yahoo OAuth session, so the CLI cannot unlock writes.
+
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated
 stable count is not proof of complete server coverage. This interface contains
 no mailbox mutation code. Importance mapping, round-trip moves and unattended

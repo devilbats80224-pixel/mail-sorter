@@ -2,7 +2,7 @@
 
 import re
 
-REVISION = "2026-11-28.1"
+REVISION = "2026-11-28.2"
 
 # Each rule requires both an exact sender domain and a purpose-specific subject.
 SUBJECTS = {
@@ -26,6 +26,11 @@ SUBJECTS = {
     "mail.rakuya.com.tw": ((9, r"^本週頭條[：:]"),),
     "vogue.com.tw": ((9, r"^VOGUE一週星座運勢|^本週精選.{0,10}時尚"),),
     "edm.linebank.com.tw": ((10, r"^專屬可申貸額度通知$|快點卡最新優惠"),),
+    "insideapple.apple.com": ((10, r"^<AD>\s*"),),
+    "ccg.nintendo.com": ((10, r"現正發售中|現已發布|快閃店首次登陸|人氣投票前幾名"),),
+    "qsquare.com.tw": ((10, r"京站週年慶|卡友感謝慶|期間限定滿|年中慶.{0,8}折起|summer sale"),),
+    "zeczec.com": ((9, r"^【[^】]{2,45}】.{4,160}[／/]\s*【[^】]{2,45}】"),),
+    "top-link.com.tw": ((10, r"免費索票中|門票限時領取|限量免費.{0,15}搶先報名"),),
 }
 PATTERNS = {
     domain: tuple((category, re.compile(expression, re.I)) for category, expression in rules)
