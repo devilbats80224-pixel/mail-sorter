@@ -1,11 +1,11 @@
 """Private item summaries, optional local inference, and generic owner notices."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime, parseaddr
 import json
 import re
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import build_opener, Request, ProxyHandler
 
 from yahoo_oauth import NoRedirect
@@ -25,7 +25,14 @@ def clean(value, limit):
     return " ".join(str(value or "").split())[:limit]
 
 
-def followup(sender, subject, category, folders, *, received=None, date_header=None, excerpt=None):
+def gmail_message_url(account, identifier):
+    if not re.fullmatch(r"[0-9a-fA-F]{1,64}", identifier):
+        return None
+    return "https://mail.google.com/mail/u/?" + urlencode({"authuser": account}) + "#all/" + identifier
+
+
+def followup(sender, subject, category, folders, *, received=None, date_header=None, excerpt=None,
+             account=None, high=False, message_url=None):
     timestamp = None
     try:
         if received is not None:
@@ -35,9 +42,20 @@ def followup(sender, subject, category, folders, *, received=None, date_header=N
     except (ValueError, TypeError, OSError, OverflowError):
         pass
     deadline = DEADLINE.search(str(subject or "")) or DEADLINE.search(str(excerpt or "")[:500])
+    normalized_deadline = None
+    if deadline:
+        parts = re.findall(r"[0-9]+", deadline[1])
+        try:
+            normalized_deadline = date(*map(int, parts)).isoformat()
+        except ValueError:
+            pass
+    action = ACTIONS[category]
     return {
+        "account": account, "priority": "high" if high else "normal",
+        "category": category, "message_url": message_url,
+        "next_step": "開啟原信確認內容與期限" if high or normalized_deadline else "檢視摘要後決定是否跟進",
         "subject": clean(subject, 220), "source": clean(sender, 180), "time": timestamp,
-        "action": ACTIONS[category], "deadline": deadline[1] if deadline else None,
+        "action": action, "deadline": normalized_deadline,
         "folders": sorted(folders),
     }
 

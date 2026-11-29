@@ -52,3 +52,24 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(set(calls[0]), {"topic", "title", "message", "click"})
         self.assertNotIn("synthetic", str(calls[0]))
+
+    def test_summary_has_account_priority_and_provider_bound_link(self):
+        from mail_followups import gmail_message_url
+
+        entry = followup("ci@example.invalid", "Pipeline terminated", 4, ["Programming"],
+                         account="fixture@example.invalid", high=True,
+                         message_url=gmail_message_url("fixture@example.invalid", "18b1642a"))
+        self.assertEqual(entry["account"], "fixture@example.invalid")
+        self.assertEqual(entry["priority"], "high")
+        self.assertIn("fixture%40example.invalid", entry["message_url"])
+        self.assertIsNone(gmail_message_url("fixture@example.invalid", "../untrusted"))
+        self.assertIsNone(followup("sender", "Please pay by 2026-02-30", 2, [])["deadline"])
+
+    def test_benchmark_treats_abstention_and_missing_outputs_separately(self):
+        from ai_mail_benchmark import CASES, LABELS, score
+
+        self.assertEqual({label for _, _, label in CASES}, set(LABELS))
+        result = score([("jobs", "jobs"), ("bank", None), ("uncertain", "uncertain")])
+        self.assertEqual((result["correct"], result["structured_outputs"]), (2, 2))
+        self.assertEqual((result["important_correct"], result["important_total"]), (1, 2))
+        self.assertEqual(result["rejected_uncertain"], 1)

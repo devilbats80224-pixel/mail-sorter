@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from apple_mail_inventory import CATEGORIES
 from gmail_api import Gmail, GmailError, GoogleOAuth
-from mail_followups import followup, local_category, send_notice
+from mail_followups import followup, gmail_message_url, local_category, send_notice
 from mail_inventory import InventoryError, examine, mailboxes, number_response
 from yahoo_classification import classify
 from yahoo_imap_move import guarded_move, imap_session, reconcile_move
@@ -324,7 +324,8 @@ def yahoo_daily(state, flow, options, *, opener=connect_imap):
                     if identifier:
                         if identifier not in items:
                             items[identifier] = followup(msg.get("From"), subject, category, [name],
-                                                         date_header=msg.get("Date"))
+                                                         date_header=msg.get("Date"), account=options["address"],
+                                                         high=b"\\flagged" in flags or category in {1, 2, 3, 4, 5})
                         else:
                             items[identifier]["folders"].append(name)
             summary[name] = count
@@ -376,7 +377,10 @@ def gmail_daily(flow, options, now, *, client=Gmail):
         if identifier in marked and (flags & {"IMPORTANT", "STARRED"} or category in {1, 2, 3, 5}
                                       or category == 4 and "failed" in (subject or "").casefold()):
             items.append(followup(sender, subject, category, [known[key] for key in assigned],
-                                  received=message.get("internalDate"), excerpt=message.get("snippet")))
+                                  received=message.get("internalDate"), excerpt=message.get("snippet"),
+                                  account=options["address"],
+                                  high=bool(flags & {"IMPORTANT", "STARRED"}) or category in {1, 2, 3, 4, 5},
+                                  message_url=gmail_message_url(options["address"], identifier)))
     confirmed = 0
     if options.get("enable_writes") is True:
         for label, ids in grouped.items():
