@@ -55,6 +55,12 @@ def verify_messages(connection, destination, message_ids):
 
 
 def find_matches(connection, folder, message_ids):
+    _, evidence = message_evidence(connection, folder, message_ids)
+    return {identifier: bool(item and not PROTECTED.intersection(item[1]))
+            for identifier, item in evidence.items()}
+
+
+def message_evidence(connection, folder, message_ids):
     epoch, _, _ = examine(connection, folder)
     matches = {}
     for expected in message_ids:
@@ -66,21 +72,22 @@ def find_matches(connection, folder, message_ids):
             continue
         uids = rows[0].split()
         if len(uids) != 1 or not uids[0].isdigit() or not 0 < int(uids[0]) < 2**32:
-            matches[expected] = False
+            matches[expected] = None
             continue
         status, records = connection.uid("FETCH", uids[0], "(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
         literals = [row for row in records if isinstance(row, tuple) and len(row) == 2]
         if status != "OK" or len(literals) != 1:
             check_limit(records)
-            matches[expected] = False
+            matches[expected] = None
             continue
         descriptor, header = literals[0]
         match = FETCH.search(descriptor)
         headers = BytesParser(policy=policy.default).parsebytes(header, headersonly=True)
         flags = (match[2] if match and match[2] is not None else match[3] if match else b"").lower().split()
-        matches[expected] = bool(match and (match[1] or match[4]) == uids[0]
-                                 and headers.get_all("Message-ID") == [expected]
-                                 and not PROTECTED.intersection(flags))
+        if match and (match[1] or match[4]) == uids[0] and headers.get_all("Message-ID") == [expected]:
+            matches[expected] = (int(uids[0]), frozenset(flags))
+        else:
+            matches[expected] = None
     if number_response(connection, "UIDVALIDITY") != epoch:
         raise InventoryError("Yahoo folder changed identity during verification")
-    return matches
+    return epoch, matches

@@ -167,3 +167,15 @@ another batch; a confirmed or reverted member is never automatically replayed.
 The operator must obtain fresh external evidence and must not substitute a
 local Apple Mail snapshot. Without independent evidence the daily candidate
 only reports the plan and the summary.
+
+## Yahoo cloud candidate (offline until approved)
+
+The OAuth and IMAP components are independent of Apple Mail and the local agent. Production still uses the existing transition path. The candidate is a library and has no active callback server or schedule.
+
+- `yahoo_oauth.py` exchanges authorization codes and serializes token refresh through an injected credential-store transaction. The owner signs in on Yahoo and uses one-time state tied to the owner session. The registered callback must match the HTTPS endpoint exactly. The host adapter must enforce state expiry and owner access, strip callback parameters from logs, and commit replacement refresh tokens before using the returned access token.
+- `yahoo_imap_move.py` uses TLS and OAuth bearer authentication. Confirm both mail scopes, require server-advertised MOVE, allow only designated category folders, keep the existing 09/10 holds, and write intent before dispatch. After either success or loss of the write response, use a separate IMAP session to verify absence from INBOX, exact Message-ID at the destination, and unchanged persistent flags. A source-only or unknown result stays queued for read-only reconciliation. Never reissue the MOVE automatically.
+- `yahoo_move_journal.py` persists intents and receipts and locks one account on one host. Use a private persistent volume and one worker identity. The local file lock does not coordinate with the Mac or other cloud hosts. The production writer switch must be explicitly approved and coordinated before enabling cloud writes.
+- Proposed host is a single owner-controlled Linux instance with a dedicated service identity, encrypted persistent storage, an owner-only OAuth callback, and an encrypted credential store with atomic rotation and interprocess locking. Enable only required HTTPS ingress and Yahoo OAuth/IMAP egress. Keep tokens and message data out of CI, debug output and external AI services. Store only minimal operational metadata and maintain a private, in-service summary. The provider, secret-store adapter, callback runtime and scheduler are not provisioned.
+- After Yahoo grants access, verify read and write scopes in YDN, complete owner consent, exercise token rotation, verify metadata reads, and use one approved test move with flag and independent server readback. Then test process restart, pending receipts, timeouts and a natural 08:00 Asia/Taipei run. Test this with the Mac and external drive unavailable before requesting approval to switch. Keep Yahoo native filter management a separate web-settings and natural-delivery verification. IMAP does not provide a verified native filter-management path.
+
+Run the candidate and existing regression suite with `python3 -m unittest`.

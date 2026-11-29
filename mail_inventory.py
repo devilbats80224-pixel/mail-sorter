@@ -77,8 +77,13 @@ def mailboxes(connection):
 
 
 def number_response(connection, key):
-    status, response = connection.response(key)
-    if status is None or not response or not (response[-1] or b"").isdigit():
+    if isinstance(connection, imaplib.IMAP4):
+        # imaplib.response() pops response codes. Keep the selected mailbox
+        # epoch available for the post-fetch check until the next SELECT.
+        response = connection.untagged_responses.get(key)
+    else:
+        _, response = connection.response(key)
+    if not response or not (response[-1] or b"").isdigit():
         raise InventoryError("Mailbox is missing " + key)
     return int(response[-1])
 
