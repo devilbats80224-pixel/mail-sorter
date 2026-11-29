@@ -1,0 +1,36 @@
+name: mailsorter-candidate
+x-mail-runtime: &mail-runtime
+  image: ${MAILSORTER_IMAGE:?Specify the tested image digest}
+  user: "10001:10001"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  cpus: "0.50"
+  mem_limit: 256m
+  pids_limit: 64
+  restart: unless-stopped
+  environment:
+    MAILSORTER_STATE: /var/lib/mailsorter
+    MAILSORTER_CONFIG: /run/mailsorter/config.json
+  volumes:
+    - type: bind
+      source: ${MAILSORTER_STATE_DIR:?Specify approved private encrypted path}
+      target: /var/lib/mailsorter
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${MAILSORTER_PRIVATE_DIR:?Specify approved private configuration path}
+      target: /run/mailsorter
+      read_only: true
+      bind:
+        create_host_path: false
+services:
+  worker:
+    <<: *mail-runtime
+    command: [worker]
+  oauth:
+    <<: *mail-runtime
+    command: [serve]
+    ports:
+      - "127.0.0.1:${MAILSORTER_HTTPS_PORT:-18443}:8443"

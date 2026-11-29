@@ -1,0 +1,13 @@
+.runtime/
+handoff/
+.env
+.env.*
+__pycache__/
+*.sqlite*
+*.db
+*.log
+*.eml
+*.mbox
+*.pem
+*.key
+.DS_Store
