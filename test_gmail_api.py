@@ -60,3 +60,28 @@ class GmailTests(unittest.TestCase):
         self.assertEqual(result, {"filter_id": "verified", "matched": 2, "backfilled": 1})
         gmail.label_batch.assert_called_once_with(["a"], "Label_5")
         self.assertNotIn("after:", gmail.search.call_args.args[0])
+
+    def test_pending_rule_without_server_confirmation_is_not_reissued(self):
+        from tempfile import TemporaryDirectory
+        from cloud_runtime import State
+
+        posted = []
+        def fixture(request):
+            path = urlsplit(request.full_url).path
+            if path.endswith("/profile"):
+                return {"emailAddress": "owner@example.invalid"}
+            if path.endswith("/labels"):
+                return {"labels": [{"name": "category", "id": "Label_fake", "type": "user"}]}
+            if request.data:
+                posted.append(1)
+                raise GmailError("simulated indeterminate request")
+            return {"filter": []}
+
+        gmail = Gmail("owner@example.invalid", "fake", fixture)
+        with TemporaryDirectory() as root:
+            for _ in range(2):
+                state = State(root)
+                with self.assertRaises(GmailError):
+                    gmail.ensure_filter("sender@example.invalid", "Subject", "Label_fake",
+                                        permit_create=lambda: state.claim_rule_write("account", "template"))
+        self.assertEqual(posted, [1])

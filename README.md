@@ -210,15 +210,12 @@ other accounts can recover independently. If a refresh might have been accepted
 and its reply lost, the durable marker blocks reuse of the old refresh token
 and the owner's next successful consent replaces it. Yahoo MOVE intents have
 their own durable journal and readback. The worker uses a single-host file lock;
-it cannot exclude writers on another host or Mac. The package exposes counts of
-Yahoo follow-up items by folder and Gmail recent important/starred totals in its
-private SQLite state. It does not send messages or store bodies. The Gmail
-candidate currently examines a rolling seven-day window, so a longer outage
-needs explicit catch-up. The separately callable reviewed Gmail rule path reads
-all historical pages with no date limit, checks each sender and subject and
-category, verifies backfilled labels, then creates and reads back the native
-filter. It requires an independently reviewed template and is not called by the
-worker.
+it cannot exclude writers on another host or Mac. The private summary covers
+important entries across folders. The reviewed Gmail rule path inspects
+historical matches before creating a filter. If a filter write outcome is
+unknown, the durable claim makes subsequent runs check its server state before
+any further write. If the filter remains absent, reconcile the claim with the
+provider before rearming it.
 
 Google Cloud Console owner steps:
 

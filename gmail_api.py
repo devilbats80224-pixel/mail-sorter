@@ -149,7 +149,7 @@ class Gmail:
     def filters(self):
         return self._request("/settings/filters").get("filter", [])
 
-    def ensure_filter(self, sender, subject, label):
+    def ensure_filter(self, sender, subject, label, *, permit_create=None):
         if label not in self.labels().values() or not sender.strip() or not subject.strip():
             raise GmailError("Expected a sender, subject and existing user label")
         criteria = {"from": sender, "subject": subject}
@@ -166,6 +166,8 @@ class Gmail:
         existing = verify()
         if existing is not None:
             return existing
+        if permit_create is not None and not permit_create():
+            raise GmailError("Gmail filter create is pending independent confirmation")
         try:
             self._request("/settings/filters", body={"criteria": criteria, "action": action})
         except GmailError:
@@ -175,7 +177,7 @@ class Gmail:
             raise GmailError("Gmail filter creation could not be confirmed")
         return confirmed
 
-    def publish_reviewed_rule(self, sender, subject, label, category_labels):
+    def publish_reviewed_rule(self, sender, subject, label, category_labels, *, permit_create=None):
         """Publish a verified template and backfill every currently matched page."""
         if (not re.fullmatch(r"[A-Za-z0-9_.+%-]+@[A-Za-z0-9.-]+", sender)
                 or not subject.strip() or any(char in subject for char in ('"', chr(92), chr(13), chr(10)))):
@@ -203,5 +205,5 @@ class Gmail:
         # a newly enabled filter behind. Future runs deduplicate the filter.
         for start in range(0, len(pending), 100):
             self.label_batch(pending[start:start + 100], label)
-        rule = self.ensure_filter(sender, subject, label)
+        rule = self.ensure_filter(sender, subject, label, permit_create=permit_create)
         return {"filter_id": rule["id"], "matched": matched, "backfilled": len(pending)}

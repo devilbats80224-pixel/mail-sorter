@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS oauth_state (
 );
 CREATE TABLE IF NOT EXISTS run (account TEXT PRIMARY KEY, slot TEXT NOT NULL, summary TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notice (slot TEXT PRIMARY KEY, status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS gmail_rule_write (
+    account TEXT NOT NULL, rule TEXT NOT NULL, PRIMARY KEY (account, rule)
+);
 """
 
 
@@ -97,6 +100,11 @@ class State:
         with self.database("state.sqlite") as db:
             row = db.execute("SELECT summary, slot FROM run WHERE account=?", (account,)).fetchone()
         return {**json.loads(row[0]), "slot": row[1]} if row else {}
+
+    def claim_rule_write(self, account, rule):
+        with self.database("state.sqlite") as db:
+            return db.execute("INSERT OR IGNORE INTO gmail_rule_write VALUES(?,?)",
+                              (account, rule)).rowcount == 1
 
     def post_notice(self, config, slot, deliver=send_notice):
         with self.database("state.sqlite") as db:
@@ -381,7 +389,8 @@ def gmail_daily(flow, options, now, *, client=Gmail):
         for rule in options.get("reviewed_rules", []):
             key = digest(json.dumps(rule, sort_keys=True))
             if key not in completed_rules:
-                gmail.publish_reviewed_rule(rule["sender"], rule["subject"], labels[rule["category"]], known)
+                gmail.publish_reviewed_rule(rule["sender"], rule["subject"], labels[rule["category"]], known,
+                                            permit_create=lambda: options["claim_rule_write"](key))
                 completed_rules.add(key)
         for change in options.get("reviewed_corrections", []):
             gmail.correct_category(change["message_id"], labels[change["from"]], labels[change["to"]], known)
@@ -405,6 +414,7 @@ def run_once(state, flows, config, *, now, yahoo_job=yahoo_daily, gmail_job=gmai
                 if "mail_checkpoint" in previous:
                     options["mail_checkpoint"] = previous["mail_checkpoint"]
                 options["published_rule_ids"] = previous.get("published_rule_ids", [])
+                options["claim_rule_write"] = lambda key: state.claim_rule_write(name, key)
                 summary = (yahoo_job(state, flow, options) if options["provider"] == "yahoo"
                            else gmail_job(flow, options, now))
                 state.finish(name, slot, summary)
