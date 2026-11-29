@@ -42,6 +42,8 @@ class Tokens:
 
 
 class YahooOAuth:
+    token_endpoint = TOKEN
+
     def __init__(self, client_id, client_secret, callback, store, *, post=post_token, clock=time):
         parsed = urlsplit(callback)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
@@ -87,7 +89,7 @@ class YahooOAuth:
 
     def _request(self, form, previous=None):
         basic = b64encode(f"{self.client_id}:{self._secret}".encode()).decode("ascii")
-        request = Request(TOKEN, urlencode({"redirect_uri": self.callback, **form}).encode(), {
+        request = Request(self.token_endpoint, urlencode({"redirect_uri": self.callback, **form}).encode(), {
             "Authorization": "Basic " + basic,
             "Content-Type": "application/x-www-form-urlencoded",
         })

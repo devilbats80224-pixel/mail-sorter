@@ -170,12 +170,88 @@ only reports the plan and the summary.
 
 ## Yahoo cloud candidate (offline until approved)
 
-The OAuth and IMAP components are independent of Apple Mail and the local agent. Production still uses the existing transition path. The candidate is a library and has no active callback server or schedule.
+The OAuth and IMAP components are independent of Apple Mail and the local agent. Production still uses the existing transition path. The candidate includes an HTTPS callback and scheduler package. They have not been installed or activated on a cloud host.
 
 - `yahoo_oauth.py` exchanges authorization codes and serializes token refresh through an injected credential-store transaction. The owner signs in on Yahoo and uses one-time state tied to the owner session. The registered callback must match the HTTPS endpoint exactly. The host adapter must enforce state expiry and owner access, strip callback parameters from logs, and commit replacement refresh tokens before using the returned access token.
 - `yahoo_imap_move.py` uses TLS and OAuth bearer authentication. Confirm both mail scopes, require server-advertised MOVE, allow only designated category folders, keep the existing 09/10 holds, and write intent before dispatch. After either success or loss of the write response, use a separate IMAP session to verify absence from INBOX, exact Message-ID at the destination, and unchanged persistent flags. A source-only or unknown result stays queued for read-only reconciliation. Never reissue the MOVE automatically.
 - `yahoo_move_journal.py` persists intents and receipts and locks one account on one host. Use a private persistent volume and one worker identity. The local file lock does not coordinate with the Mac or other cloud hosts. The production writer switch must be explicitly approved and coordinated before enabling cloud writes.
-- Proposed host is a single owner-controlled Linux instance with a dedicated service identity, encrypted persistent storage, an owner-only OAuth callback, and an encrypted credential store with atomic rotation and interprocess locking. Enable only required HTTPS ingress and Yahoo OAuth/IMAP egress. Keep tokens and message data out of CI, debug output and external AI services. Store only minimal operational metadata and maintain a private, in-service summary. The provider, secret-store adapter, callback runtime and scheduler are not provisioned.
+- Proposed host is a single owner-controlled Linux instance with a dedicated service identity, encrypted persistent storage, an owner-only OAuth callback, and an encrypted credential store with atomic rotation and interprocess locking. Enable only required HTTPS ingress and Yahoo OAuth/IMAP egress. Keep tokens and message data out of CI, debug output and external AI services. Store only minimal operational metadata and maintain a private, in-service summary. The candidate includes a private-volume token store and a callback and scheduler runtime. No provider resources have been provisioned.
 - After Yahoo grants access, verify read and write scopes in YDN, complete owner consent, exercise token rotation, verify metadata reads, and use one approved test move with flag and independent server readback. Then test process restart, pending receipts, timeouts and a natural 08:00 Asia/Taipei run. Test this with the Mac and external drive unavailable before requesting approval to switch. Keep Yahoo native filter management a separate web-settings and natural-delivery verification. IMAP does not provide a verified native filter-management path.
 
 Run the candidate and existing regression suite with `python3 -m unittest`.
+
+### Linux cloud package and Google authorization
+
+The ARM64 container is a deployment candidate. Use a dedicated service user
+(UID 10001), a private encrypted persistent filesystem for `MAILSORTER_STATE`,
+and a separate read-only mount for `MAILSORTER_CONFIG` and TLS files. The example
+configuration contains placeholders. Store the real file only in the host's
+private secret directory, readable by the service user. Do not commit it or send
+it in chat. Keep deployment write flags false during acceptance. SQLite stores
+private token metadata and tokens inside the encrypted volume; filesystem
+encryption and backups are operator requirements, not application-layer
+encryption. For a stronger disk-loss threat model use a separate encrypted data
+volume with a key managed outside that volume.
+
+`cloud_runtime serve` listens on HTTPS 8443 inside the container. Expose TCP 443
+through a dedicated listener or the existing reverse proxy, preserving the public
+origin. Disable query-string/access logging for OAuth callbacks at every proxy.
+Use a trusted certificate for the owner-controlled host. The owner-only
+`/oauth/<alias>/start` endpoint redirects to the provider, binds the state to a
+Secure HttpOnly cookie and stops accepting it after 10 minutes or one use. The
+registered URI is exactly `https://<host>/oauth/<alias>/callback`. For the one
+Yahoo account register `/oauth/yahoo/callback`; Gmail requires one URI per alias
+on the same Google web client. Bind certificate issuance and proxy configuration
+to the chosen host only after the owner approves deployment.
+
+`cloud_runtime worker` polls the durable schedule every minute and processes the
+latest due 08:00 Asia/Taipei slot. Successful accounts skip repeated slots;
+other accounts can recover independently. If a refresh might have been accepted
+and its reply lost, the durable marker blocks reuse of the old refresh token
+and the owner's next successful consent replaces it. Yahoo MOVE intents have
+their own durable journal and readback. The worker uses a single-host file lock;
+it cannot exclude writers on another host or Mac. The package exposes counts of
+Yahoo follow-up items by folder and Gmail recent important/starred totals in its
+private SQLite state. It does not send messages or store bodies. The Gmail
+candidate currently examines a rolling seven-day window, so a longer outage
+needs explicit catch-up. The separately callable reviewed Gmail rule path reads
+all historical pages with no date limit, checks each sender and subject and
+category, verifies backfilled labels, then creates and reads back the native
+filter. It requires an independently reviewed template and is not called by the
+worker.
+
+Google Cloud Console owner steps:
+
+1. Open <https://console.cloud.google.com/apis/library/gmail.googleapis.com>
+   in the chosen owner project and click Enable. Do not add paid resources.
+2. Open <https://console.cloud.google.com/auth/branding>, complete app identity
+   and contact information, then use Audience to set External and add the four
+   actual accounts as test users for the initial consent trial.
+3. Open <https://console.cloud.google.com/auth/scopes> and add
+   `https://www.googleapis.com/auth/gmail.modify` and
+   `https://www.googleapis.com/auth/gmail.settings.basic`. The adapter limits
+   writes to label and filter operations even though Google grants wider scopes.
+4. Open <https://console.cloud.google.com/auth/clients>, create a Web application,
+   and add all four exact callback URLs after the approved hostname is ready.
+   Configure an independent alias for each account with its expected address.
+   Keep the client secret in the host's approved secret storage.
+5. Open each deployed owner-only start URL and explicitly choose its account.
+   The callback checks Gmail's returned profile before storing the grant.
+   Workspace access may need school administrator approval. External Testing
+   Gmail refresh tokens expire after seven days. A transition to unattended
+   operation requires confirming Google publishing/verification requirements,
+   successful consent and actual renewal beyond the Testing limitation.
+
+Run the synthetic Linux checks with the container disconnected from the network:
+
+```sh
+docker build --platform linux/arm64 -t local/mailsorter-candidate .
+docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+  --cap-drop ALL --security-opt no-new-privileges --memory 256m --cpus 0.5 \
+  --pids-limit 64 --entrypoint python local/mailsorter-candidate -m unittest -q
+```
+
+The tests use a real TLS listener with a locally trusted synthetic certificate,
+a synthetic OAuth response, synthetic Yahoo IMAP responses, and an in-process
+Gmail API fixture. Provider permissions, public TLS, natural cloud scheduling
+and live Yahoo behavior are separate acceptance gates.
