@@ -25,3 +25,33 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$result"
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check disconnected Linux candidate
+        shell: bash
+        run: |
+          set +e
+          (
+            set -e
+            test "$(uname -m)" = aarch64
+            docker build --platform linux/arm64 -t local/mailsorter-ci .
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' local/mailsorter-ci)" = linux/arm64
+            docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+              --cap-drop ALL --security-opt no-new-privileges --memory 256m --cpus 0.5 \
+              --pids-limit 64 --entrypoint python local/mailsorter-ci -m unittest -v
+          ) 2>&1 | tee cloud-candidate.log
+          result=${PIPESTATUS[0]}
+          if [ "$result" -ne 0 ]; then
+            {
+              echo '### Disconnected Linux candidate failed'
+              echo 'Expected the image to build and pass synthetic OAuth, Gmail and Yahoo IMAP fixtures.'
+              echo 'Actual build step or first failing test and observed result follow.'
+              echo '~~~text'
+              cat cloud-candidate.log
+              echo '~~~'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
