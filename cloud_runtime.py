@@ -9,6 +9,7 @@ from hashlib import sha256
 from hmac import compare_digest
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import imaplib
 import fcntl
 import json
 import os
@@ -21,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from apple_mail_inventory import CATEGORIES
 from gmail_api import Gmail, GmailError, GoogleOAuth
+from mail_followups import followup, local_category, send_notice
 from mail_inventory import InventoryError, examine, mailboxes, number_response
 from yahoo_classification import classify
 from yahoo_imap_move import guarded_move, imap_session, reconcile_move
@@ -36,6 +38,7 @@ CREATE TABLE IF NOT EXISTS oauth_state (
     digest TEXT PRIMARY KEY, account TEXT NOT NULL, owner TEXT NOT NULL, expires REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS run (account TEXT PRIMARY KEY, slot TEXT NOT NULL, summary TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS notice (slot TEXT PRIMARY KEY, status TEXT NOT NULL);
 """
 
 
@@ -88,6 +91,25 @@ class State:
     def finish(self, account, slot, summary):
         with self.database("state.sqlite") as db:
             db.execute("INSERT OR REPLACE INTO run VALUES(?,?,?)", (account, slot, json.dumps(summary)))
+
+
+    def summary(self, account):
+        with self.database("state.sqlite") as db:
+            row = db.execute("SELECT summary, slot FROM run WHERE account=?", (account,)).fetchone()
+        return {**json.loads(row[0]), "slot": row[1]} if row else {}
+
+    def post_notice(self, config, slot, deliver=send_notice):
+        with self.database("state.sqlite") as db:
+            inserted = db.execute("INSERT OR IGNORE INTO notice VALUES(?,?)", (slot, "pending")).rowcount
+        if not inserted:
+            return
+        try:
+            result = deliver(config, slot)
+        except (OSError, ValueError, KeyError):
+            result = False
+        with self.database("state.sqlite") as db:
+            db.execute("UPDATE notice SET status=? WHERE slot=?",
+                       ("accepted" if result else "unconfirmed", slot))
 
 
 def digest(value):
@@ -165,6 +187,12 @@ def handler(state, flows, owner, *, clock=time):
 
             url = urlsplit(self.path)
             segments = url.path.strip("/").split("/")
+            if segments == ["summary"]:
+                supplied = self.headers.get("Authorization", "")
+                if not supplied.isascii() or not compare_digest(supplied, owner):
+                    return self.respond(401, headers=(("WWW-Authenticate", 'Basic realm="MailSorter"'),))
+                return self.respond(200, json.dumps({name: state.summary(name) for name in flows},
+                                                     ensure_ascii=False, indent=2))
             if len(segments) != 3 or segments[0] != "oauth" or segments[1] not in flows:
                 return self.respond(404)
             _, account, operation = segments
@@ -197,7 +225,7 @@ def handler(state, flows, owner, *, clock=time):
     return Handler
 
 
-def yahoo_headers(connection, folder, criteria):
+def yahoo_headers(connection, folder, criteria, *, include_flags=False):
     epoch, _, _ = examine(connection, folder)
     status, data = connection.uid("SEARCH", None, criteria)
     if status != "OK" or len(data) != 1 or not isinstance(data[0], bytes):
@@ -210,7 +238,7 @@ def yahoo_headers(connection, folder, criteria):
         if any(not uid.isdigit() or not 0 < int(uid) < 2**32 for uid in batch):
             raise InventoryError("Invalid Yahoo UID")
         query = b",".join(batch).decode()
-        status, data = connection.uid("FETCH", query, "(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM SUBJECT)])")
+        status, data = connection.uid("FETCH", query, "(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM SUBJECT DATE)])")
         if status != "OK":
             raise InventoryError("Yahoo header retrieval failed")
         parsed = {}
@@ -221,7 +249,9 @@ def yahoo_headers(connection, folder, criteria):
             uid = (match[1] or match[4]) if match else None
             if uid not in batch or uid in parsed:
                 raise InventoryError("Yahoo header response UID did not match")
-            parsed[uid] = BytesParser(policy=policy.default).parsebytes(item[1], headersonly=True)
+            message = BytesParser(policy=policy.default).parsebytes(item[1], headersonly=True)
+            flags = (match[2] if match[1] else match[3]).lower().split()
+            parsed[uid] = (message, flags) if include_flags else message
         if parsed.keys() != set(batch):
             raise InventoryError("Yahoo header scan incomplete")
         yield from parsed.values()
@@ -245,10 +275,18 @@ def yahoo_daily(state, flow, options, *, opener=connect_imap):
         if len(inboxes) != 1:
             raise InventoryError("Yahoo INBOX missing")
         candidates = {}
+        suggestions = []
+        model_budget = 8
         for msg in yahoo_headers(connection, inboxes[0], "ALL"):
             category = CATEGORIES[classify(str(msg.get("From", "")), str(msg.get("Subject", ""))) - 1]
             identifier = msg.get("Message-ID")
-            if identifier and not category.startswith(("09 ", "10 ")):
+            if category == CATEGORIES[11] and options.get("exception_model") and model_budget:
+                model_budget -= 1
+                proposal = local_category(options["exception_model"], msg.get("From"), msg.get("Subject"))
+                if proposal is not None:
+                    suggestions.append({"subject": str(msg.get("Subject", ""))[:220],
+                                        "proposed": CATEGORIES[proposal - 1]})
+            if identifier and category not in CATEGORIES[8:10] and category != CATEGORIES[11]:
                 candidates.setdefault(category, []).append(str(identifier))
     confirmed = 0
     if options.get("enable_writes") is True:
@@ -265,39 +303,92 @@ def yahoo_daily(state, flow, options, *, opener=connect_imap):
                     raise InventoryError("Yahoo receipt pending")
     with imap_session(open_mail) as connection:
         summary = {}
+        items = {}
         for name, wire in folders.items():
             count = 0
-            for msg in yahoo_headers(connection, wire, "OR UNSEEN FLAGGED"):
+            for msg, flags in yahoo_headers(connection, wire, "OR UNSEEN FLAGGED", include_flags=True):
                 subject = str(msg.get("Subject", ""))
                 category = classify(str(msg.get("From", "")), subject)
-                count += int(category in {1, 2, 3, 5} or (category == 4 and "failed" in subject.casefold()))
+                if (b"\\flagged" in flags or category in {1, 2, 3, 5}
+                        or (category == 4 and "failed" in subject.casefold())):
+                    count += 1
+                    identifier = str(msg.get("Message-ID") or "")
+                    if identifier:
+                        if identifier not in items:
+                            items[identifier] = followup(msg.get("From"), subject, category, [name],
+                                                         date_header=msg.get("Date"))
+                        else:
+                            items[identifier]["folders"].append(name)
             summary[name] = count
-    return {"confirmed": confirmed, "candidates": sum(map(len, candidates.values())), "followups_by_folder": summary}
+    return {"confirmed": confirmed, "candidates": sum(map(len, candidates.values())), "followups_by_folder": summary, "followups": list(items.values()), "ai_review_proposals": suggestions}
 
 
 def gmail_daily(flow, options, now, *, client=Gmail):
     gmail = client(options["address"], access(flow).access)
     labels = gmail.labels()
-    known = {value for name, value in labels.items() if name in CATEGORIES}
-    # Recheck the Inbox incrementally through a rolling window. Older backlog
-    # remains in the existing historical workflow unless explicitly backfilled.
-    since = int((now - timedelta(days=7)).timestamp())
-    candidates = {}
-    followups = 0
-    for result in gmail.search(f"in:inbox after:{since} -in:spam -in:trash -in:drafts"):
-        message = gmail.metadata(result["id"])
+    known = {value: name for name, value in labels.items() if name in CATEGORIES}
+    now_unix = int(now.timestamp())
+    recent = int((now - timedelta(days=3)).timestamp())
+    start = min(recent, options.get("mail_checkpoint", recent))
+    excluded = "-in:spam -in:trash -in:drafts"
+    # Capture identifiers before writing so pagination cannot skip items when
+    # the underlying search result changes.
+    incoming = {row["id"] for row in gmail.search(f"after:{start} {excluded} -is:sent")}
+    inbox = {row["id"] for row in gmail.search(f"in:inbox {excluded}")}
+    marked = {row["id"] for row in gmail.search(f"{{is:important is:starred is:unread}} {excluded} -is:sent")}
+    grouped = {}
+    unseen = 0
+    recent_count = 0
+    items = []
+    suggestions = []
+    model_budget = 8
+    for identifier in sorted(incoming | inbox | marked):
+        message = gmail.metadata(identifier)
         flags = set(message["labelIds"])
+        if flags & {"TRASH", "SPAM", "DRAFT"}:
+            continue
         headers = {header["name"].casefold(): header["value"] for header in message["payload"]["headers"]}
-        category = classify(headers.get("from"), headers.get("subject"))
-        if not flags & known and category != 12 and CATEGORIES[category - 1] in labels:
-            candidates.setdefault(labels[CATEGORIES[category - 1]], []).append(result["id"])
-    for _ in gmail.search(f"after:{since} -in:spam -in:trash -in:drafts {{is:important is:starred}}"):
-        followups += 1
+        subject, sender = headers.get("subject"), headers.get("from")
+        category = classify(sender, subject)
+        assigned = flags & known.keys()
+        recent_count += int(identifier in incoming and int(message["internalDate"]) >= recent * 1000)
+        if identifier in incoming or identifier in inbox:
+            if not assigned:
+                unseen += 1
+                if category != 12 and CATEGORIES[category - 1] in labels:
+                    grouped.setdefault(labels[CATEGORIES[category - 1]], []).append(identifier)
+            wrong = assigned and category != 12 and CATEGORIES[category - 1] not in {known[key] for key in assigned}
+            if options.get("exception_model") and model_budget and (category == 12 or len(assigned) > 1 or wrong):
+                model_budget -= 1
+                proposal = local_category(options["exception_model"], sender, subject)
+                if proposal is not None:
+                    suggestions.append({"subject": str(subject or "")[:220],
+                                        "current": sorted(known[key] for key in assigned),
+                                        "proposed": CATEGORIES[proposal - 1]})
+        if identifier in marked and (flags & {"IMPORTANT", "STARRED"} or category in {1, 2, 3, 5}
+                                      or category == 4 and "failed" in (subject or "").casefold()):
+            items.append(followup(sender, subject, category, [known[key] for key in assigned],
+                                  received=message.get("internalDate"), excerpt=message.get("snippet")))
+    confirmed = 0
     if options.get("enable_writes") is True:
-        for label, ids in candidates.items():
-            for start in range(0, len(ids), 100):
-                gmail.label_batch(ids[start:start + 100], label)
-    return {"candidates": sum(map(len, candidates.values())), "important_or_starred_recent": followups}
+        for label, ids in grouped.items():
+            for start_index in range(0, len(ids), 100):
+                batch = ids[start_index:start_index + 100]
+                gmail.label_batch(batch, label)
+                confirmed += len(batch)
+    completed_rules = set(options.get("published_rule_ids", []))
+    if options.get("enable_writes") is True:
+        for rule in options.get("reviewed_rules", []):
+            key = digest(json.dumps(rule, sort_keys=True))
+            if key not in completed_rules:
+                gmail.publish_reviewed_rule(rule["sender"], rule["subject"], labels[rule["category"]], known)
+                completed_rules.add(key)
+        for change in options.get("reviewed_corrections", []):
+            gmail.correct_category(change["message_id"], labels[change["from"]], labels[change["to"]], known)
+    return {"candidates": sum(map(len, grouped.values())), "confirmed": confirmed,
+            "recent_three_days": recent_count, "inbox_checked": len(inbox), "unclassified": unseen,
+            "followups": items, "ai_review_proposals": suggestions, "mail_checkpoint": now_unix,
+            "published_rule_ids": sorted(completed_rules)}
 
 
 def run_once(state, flows, config, *, now, yahoo_job=yahoo_daily, gmail_job=gmail_daily):
@@ -309,13 +400,19 @@ def run_once(state, flows, config, *, now, yahoo_job=yahoo_daily, gmail_job=gmai
                 outcomes[name] = "already_observed"
                 continue
             try:
-                options = config["accounts"][name]
+                options = dict(config["accounts"][name])
+                previous = state.summary(name)
+                if "mail_checkpoint" in previous:
+                    options["mail_checkpoint"] = previous["mail_checkpoint"]
+                options["published_rule_ids"] = previous.get("published_rule_ids", [])
                 summary = (yahoo_job(state, flow, options) if options["provider"] == "yahoo"
                            else gmail_job(flow, options, now))
                 state.finish(name, slot, summary)
                 outcomes[name] = "observed"
-            except (OAuthError, GmailError, InventoryError, OSError, sqlite3.Error):
+            except (OAuthError, GmailError, InventoryError, OSError, ValueError, KeyError, sqlite3.Error, imaplib.IMAP4.error):
                 outcomes[name] = "retry_pending"
+        if config.get("notification") and any(status == "observed" for status in outcomes.values()):
+            state.post_notice(config["notification"], slot)
     return outcomes
 
 

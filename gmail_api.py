@@ -125,6 +125,27 @@ class Gmail:
             if label not in after or (flags ^ after) & (PROTECTED | {"INBOX"}):
                 raise GmailError("Gmail batch could not be confirmed")
 
+    def correct_category(self, message, old_label, new_label, category_labels):
+        categories = set(category_labels) & set(self.labels().values())
+        if old_label == new_label or not {old_label, new_label} <= categories:
+            raise GmailError("Expected two different existing category labels")
+        before = set(self.metadata(message)["labelIds"])
+        if before & EXCLUDED:
+            raise GmailError("Gmail correction targets an excluded message")
+        if before & categories == {new_label}:
+            return
+        if before & categories != {old_label}:
+            raise GmailError("Gmail correction conflicts with current labels")
+        try:
+            self._request("/messages/batchModify", body={
+                "ids": [message], "addLabelIds": [new_label], "removeLabelIds": [old_label],
+            })
+        except GmailError:
+            pass
+        after = set(self.metadata(message)["labelIds"])
+        if after & categories != {new_label} or (before ^ after) - {old_label, new_label}:
+            raise GmailError("Gmail correction could not be confirmed")
+
     def filters(self):
         return self._request("/settings/filters").get("filter", [])
 

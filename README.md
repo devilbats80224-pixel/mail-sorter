@@ -255,3 +255,54 @@ The tests use a real TLS listener with a locally trusted synthetic certificate,
 a synthetic OAuth response, synthetic Yahoo IMAP responses, and an in-process
 Gmail API fixture. Provider permissions, public TLS, natural cloud scheduling
 and live Yahoo behavior are separate acceptance gates.
+
+### Candidate acceptance and account setup
+
+`compose.candidate.yml` defines a separate project, loopback-only HTTPS
+listener, one worker, non-root service identity and bounded resources. Use two
+existing private directories, one on an encrypted persistent filesystem and
+one for the read-only config and certificate. Install no component until
+approved. A reverse proxy rule and domain must be chosen after the host
+read-only survey. Use the loopback port only through that approved proxy, keep
+mail writes disabled during candidate acceptance, and leave unrelated Docker
+projects alone.
+
+Gmail runs three overlapping checks: new messages since the last committed
+checkpoint (at least three days), every page of the current INBOX regardless of
+age, and marked messages including ones already archived or classified. A
+newly enrolled account starts with its three-day window plus full INBOX. The
+worker stores the checkpoint only after that account's operations are read
+back. Operator-reviewed Gmail corrections keep system flags. Reviewed Gmail
+rules query every historical page before publishing the exact filter.
+Unknown or potentially misclassified messages may get a local model proposal,
+and proposals do not change mailbox contents.
+
+The latest private per-account summary is available through the authenticated
+HTTPS `/summary` endpoint. Keep database and backups encrypted. Each entry
+contains subject, sender, timestamp, category action and an explicit due date
+when the subject or available Gmail snippet shows one. No mail body is stored.
+Yahoo deadlines in body-only text and Gmail deadlines outside the available
+snippet merit manual follow-up. The optional `notification` config object accepts
+an owner-approved HTTPS ntfy topic URL, a publish token, and the HTTPS summary
+URL. The notice contains a generic link only. Keep notifications disabled until
+a destination is approved: the server's 2xx indicates acceptance, and device
+delivery is a separate check. Ambiguous deliveries remain in the journal to
+avoid duplicates.
+
+For optional local inference, use a loopback Ollama sidecar sharing only the
+worker's network namespace, select a local model through `exception_model`,
+disable Ollama cloud mode, pin the approved model manifest, and limit model
+resources separately. The fixed client passes only subject and sender domain.
+Qwen2.5 0.5B Instruct Q4_K_M is an Apache-2.0 candidate, ~398 MB on disk. Its
+acceptance requires representative accuracy, memory and latency on the A1
+before enabling it. No hosted inference fees apply to the local model;
+VM CPU, storage, and network usage still need accounting.
+
+For four Gmail accounts, one External project is suitable for bounded consent
+testing and can be considered for In production under Google's limited-audience
+exception if eligible. External Testing cannot provide a long-lived Gmail
+refresh grant. Personal mode is another documented option for the creator
+only, so four separate owner projects would be necessary for that route.
+Check the Workspace administrator policy independently for the school
+account. See Google's [Audience settings](https://support.google.com/cloud/answer/15549945)
+and [verification exceptions](https://support.google.com/cloud/answer/13464323).

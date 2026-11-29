@@ -183,3 +183,42 @@ class CloudTests(unittest.TestCase):
             self.assertEqual(run_once(State(root), flows, config, now=when,
                                       gmail_job=lambda *args: {"candidates": 0}),
                              {"failing": "observed", "working": "already_observed"})
+
+    def test_gmail_sweep_checks_old_inbox_and_retains_prior_checkpoint(self):
+        from apple_mail_inventory import CATEGORIES
+        from cloud_runtime import gmail_daily
+        from yahoo_oauth import Tokens
+
+        old_checkpoint = 1700000000
+        queries = []
+        class GmailFixture:
+            def labels(self):
+                return {CATEGORIES[1]: "bank"}
+            def search(self, query):
+                queries.append(query)
+                if query.startswith("after:"):
+                    return [{"id": "new"}]
+                if query.startswith("in:inbox"):
+                    return [{"id": "old"}]
+                return [{"id": "archived"}]
+            def metadata(self, identifier):
+                flags = ["STARRED", "bank"] if identifier == "archived" else ["INBOX"]
+                return {"labelIds": flags, "internalDate": "1795932000000",
+                        "payload": {"headers": [
+                            {"name": "From", "value": "bank@example.invalid"},
+                            {"name": "Subject", "value": "Bank statement due 2026-12-15"},
+                        ]}}
+        with TemporaryDirectory() as root:
+            state = State(root)
+            store = TokenStore(state, "gmail")
+            store.save(Tokens("fixture", "fixture", 3600, None))
+            flow = YahooOAuth("id", "secret", "https://test.invalid/oauth/gmail/callback",
+                              store, clock=lambda: 0)
+            result = gmail_daily(flow, {"address": "fixture@example.invalid",
+                                       "mail_checkpoint": old_checkpoint},
+                                 datetime(2026, 11, 30, 8, tzinfo=TAIPEI), client=lambda *_: GmailFixture())
+        self.assertTrue(queries[0].startswith(f"after:{old_checkpoint} "))
+        self.assertNotIn("after:", queries[1])
+        self.assertEqual((result["recent_three_days"], result["inbox_checked"], result["unclassified"]), (1, 1, 2))
+        self.assertEqual(result["followups"][0]["deadline"], "2026-12-15")
+        self.assertEqual(result["followups"][0]["folders"], [CATEGORIES[1]])
