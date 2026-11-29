@@ -20,7 +20,7 @@ from urllib.parse import quote
 from apple_mail_inventory import CATEGORIES, InventoryError, request, state_directory
 from yahoo_reviewed_templates import REVISION, SUMMARY_DOMAINS, classify_excerpt, reviewed_matches
 
-CLASSIFIER_VERSION = 1
+CLASSIFIER_VERSION = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS yahoo_header_decisions (
     account TEXT NOT NULL, folder TEXT NOT NULL, mail_id INTEGER NOT NULL,
@@ -77,6 +77,11 @@ def classify_group(address, subject):
         return 12
     matches = {category for category, pattern in PATTERNS.items() if pattern.search(subject)}
     domain = address.rsplit("@", 1)[1]
+    if domain == "github.com" and re.search(
+        r"^\[[^\]]+/[^\]]+\].*(?:\bPR\b|\bRun (?:failed|succeeded|cancelled)\b|"
+        r"\bworkflow\b|\bActions\b|\bpull request\b|\bissue\b|\bpush\b)", subject, re.I,
+    ):
+        return 4
     matches.update(reviewed_matches(domain, subject))
     if not matches and domain == "newsletter.trip.com" and re.search(r"旅遊情報|旅遊靈感|旅行熱話", subject):
         return 9

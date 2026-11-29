@@ -147,3 +147,23 @@ Launch it with `run-thunderbird-yahoo-export.command` and complete the official
 Yahoo OAuth prompt. Its server is preselected, automatic mark-as-read is
 disabled, and no SMTP identity is configured. Authentication and complete
 historical counts still require live verification.
+
+### Yahoo visible folder routing
+
+The daily candidate reports a routing plan and checks the Inbox and all twelve
+classification folders for action cues. Yahoo mail can be routed to a category
+folder without changing its read state or star. Category 12 receives uncertain
+messages. Categories 09 and 10 remain held until separately verified.
+
+`yahoo_route.py preflight|apply --category N --limit N` accepts an independent
+Yahoo Inbox and destination snapshot via stdin. Supply an object with `source`
+and `destination` arrays of subject fingerprints, unread bits and star bits
+from the Yahoo list view. Both folder snapshots must be complete and match
+Apple Mail. The initial apply creates a receipt before asking Apple Mail to
+move anything. Collect a new Yahoo snapshot after syncing, then pass it to
+`yahoo_route.py confirm --batch N`. Confirmation requires agreement on source
+absence, destination presence, and unchanged flags. A pending receipt blocks
+another batch; a confirmed or reverted member is never automatically replayed.
+The operator must obtain fresh external evidence and must not substitute a
+local Apple Mail snapshot. Without independent evidence the daily candidate
+only reports the plan and the summary.

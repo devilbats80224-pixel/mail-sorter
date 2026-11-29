@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from apple_mail_inventory import InventoryError, state_directory
 from yahoo_classification import scan
+from yahoo_route import plan, summary
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 SCHEDULE_TIME = time(8)
@@ -51,7 +52,8 @@ def run():
     with lock_path.open("a") as lock, closing(sqlite3.connect(runtime / "apple-mail.sqlite3")) as db:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         db.executescript(SCHEMA)
-        return execute(db, datetime.now(TAIPEI), scan)
+        result = execute(db, datetime.now(TAIPEI), scan)
+        return {**result, "routing_plan": plan(), "important_summary": summary()}
 
 
 if __name__ == "__main__":
