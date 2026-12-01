@@ -118,9 +118,11 @@ folders, keeps one latest aggregate observation in SQLite, and preserves
 historical move receipts. Local membership or flag differences do not
 supersede a Yahoo server receipt. With an approved independent IMAP
 connection it can perform a due server check, without replaying a move.
-If the macOS background process cannot open the Mail index, the monitor still
-records native folder counts. It marks per-message local evidence as
-unobserved and keeps the previous independent receipt.
+The background entry requires `--account-pin-file` pointing to an owner-only
+file containing the SHA-256 of the already verified local Yahoo account ID. It
+only reads cached local SQLite metadata and never calls Apple Mail or opens the
+app. If the pin does not match or the index is inaccessible, it preserves the
+previous observation. Cached counts and flags do not imply server freshness.
 
 Apple Mail counts measure the local view. A sync in progress or an uncorroborated
 stable count is not proof of complete server coverage. This interface contains

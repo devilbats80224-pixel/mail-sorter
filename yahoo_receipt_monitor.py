@@ -1,5 +1,7 @@
 """Observe Yahoo move receipts independently of the daily classification slot."""
 
+import argparse
+import re
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -12,7 +14,7 @@ import sqlite3
 import sys
 from urllib.parse import unquote
 
-from apple_mail_inventory import CATEGORIES, InventoryError, check_folders, request, state_directory
+from apple_mail_inventory import CATEGORIES, InventoryError, state_directory
 from yahoo_batch import SCHEMA as BATCH_SCHEMA
 from yahoo_batch import confirm_batch, load_rate
 
@@ -44,7 +46,7 @@ def active_batches(db, account):
     return result
 
 
-def local_inventory(index, account, identities):
+def local_inventory(index, account, identities, *, details=False):
     prefix = f"imap://{account}/"
     folders = {}
     for folder_id, url in index.execute("SELECT rowid,url FROM mailboxes"):
@@ -56,14 +58,16 @@ def local_inventory(index, account, identities):
                 folders[folder_id] = name
     result = defaultdict(list)
     counts = dict.fromkeys(folders.values(), 0)
+    unread = dict.fromkeys(folders.values(), 0)
     if not folders:
         raise InventoryError("No safe local Yahoo folders were found")
     placeholders = ",".join("?" for _ in folders)
-    for folder_id, count in index.execute(
-        f"SELECT mailbox,count(*) FROM messages WHERE mailbox IN ({placeholders}) AND deleted=0 GROUP BY mailbox",
+    for folder_id, count, unread_count in index.execute(
+        f"SELECT mailbox,count(*),sum(CASE WHEN read=0 THEN 1 ELSE 0 END) FROM messages WHERE mailbox IN ({placeholders}) AND deleted=0 GROUP BY mailbox",
         tuple(folders),
     ):
         counts[folders[folder_id]] = count
+        unread[folders[folder_id]] = unread_count
     ordered = sorted(identities)
     for offset in range(0, len(ordered), 400):
         chunk = ordered[offset:offset + 400]
@@ -74,7 +78,7 @@ def local_inventory(index, account, identities):
             (*folders, *chunk),
         ):
             result[key].append((folders[folder], read, flagged, urgent))
-    return counts, result
+    return (counts, unread, result) if details else (counts, result)
 
 
 def summarize(batches, locations):
@@ -131,39 +135,65 @@ def read_local_index(index_path, account, identities):
     return counts, locations, "index_available"
 
 
-def run(server_connection=None):
+def run(server_connection=None, *, account_pin, index_path=None):
+    """Read only an explicitly pinned account from Mail's cached SQLite index.
+
+    The background path never sends AppleEvents, including when the index is
+    unavailable. An unavailable index is not proof that a message moved.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", account_pin):
+        raise InventoryError("Invalid pinned account")
+    if index_path is None:
+        index_path = Path.home() / "Library/Mail/V10/MailData/Envelope Index"
     runtime = state_directory(True)
     os.umask(0o077)
     with (runtime / "apple-mail.lock").open("a") as lock, closing(sqlite3.connect(runtime / "apple-mail.sqlite3")) as state:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state.executescript(BATCH_SCHEMA + SCHEMA)
-        account, folders = request("folders")
-        key = hashlib.sha256(account.encode()).hexdigest()
-        native = check_folders(folders)
-        batches = active_batches(state, key)
-        index_path = Path.home() / "Library/Mail/V10/MailData/Envelope Index"
+        batches = active_batches(state, account_pin)
         identities = {identity for _, _, _, rows, _ in batches for _, identity in rows}
-        counts, locations, index_status = read_local_index(index_path, account, identities)
+        try:
+            index = sqlite3.connect(index_path.as_uri() + "?mode=ro", uri=True, timeout=2)
+        except sqlite3.OperationalError as error:
+            raise InventoryError("Local index unavailable; prior receipt was preserved") from error
+        with closing(index):
+            index.execute("PRAGMA query_only=ON")
+            index.execute("BEGIN")
+            accounts = {
+                url[7:].split("/", 1)[0]
+                for (url,) in index.execute("SELECT DISTINCT url FROM mailboxes")
+                if isinstance(url, str) and url.startswith("imap://")
+            }
+            matched = {account for account in accounts if hashlib.sha256(account.encode()).hexdigest() == account_pin}
+            if len(matched) != 1:
+                raise InventoryError("No matching pinned account in local index")
+            counts, unread, locations = local_inventory(index, matched.pop(), identities, details=True)
         now = datetime.now(timezone.utc)
         observation = {
             "checked": now.isoformat(),
-            "local_identity_source": index_status,
-            "folders": {name: {**native[name], "local_index_messages": counts.get(name)}
-                        for name in ("INBOX", CATEGORIES[8], CATEGORIES[9]) if name in native},
+            "local_identity_source": "cached_index_only",
+            "folders": {name: {"local_index_messages": counts[name], "local_index_unread": unread[name]}
+                        for name in ("INBOX", CATEGORIES[8], CATEGORIES[9]) if name in counts},
             "receipts": summarize(batches, locations),
-            "independent_server": verify_due(state, key, batches, now, server_connection),
+            "independent_server": verify_due(state, account_pin, batches, now, server_connection),
         }
         with state:
             state.execute("""
                 INSERT INTO yahoo_receipt_monitor VALUES (?,?,?)
                 ON CONFLICT(account) DO UPDATE SET checked=excluded.checked,observation=excluded.observation
-            """, (key, now.isoformat(), json.dumps(observation, ensure_ascii=False)))
+            """, (account_pin, now.isoformat(), json.dumps(observation, ensure_ascii=False)))
     return observation
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Observe a pinned Yahoo account without opening Apple Mail")
+    parser.add_argument("--account-pin-file", required=True, type=Path,
+                        help="Private local file holding the existing Yahoo account identifier's SHA-256")
+    options = parser.parse_args()
     try:
-        print(json.dumps(run(), ensure_ascii=False))
+        if options.account_pin_file.is_symlink() or options.account_pin_file.stat().st_mode & 0o077:
+            raise InventoryError("Expected owner-only account pin file")
+        print(json.dumps(run(account_pin=options.account_pin_file.read_text().strip()), ensure_ascii=False))
     except (InventoryError, OSError, sqlite3.Error, TypeError, ValueError):
         print("Yahoo receipt observation could not complete; stored receipts remain unchanged.", file=sys.stderr)
         sys.exit(1)
